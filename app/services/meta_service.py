@@ -61,7 +61,7 @@ def redirect_uri() -> str:
 def webhook_url() -> str:
     """The URL to register under Webhooks → Page → leadgen."""
     config = get_settings()
-    base = (config.public_api_url or "https://tegcrmapi.vercel.app").rstrip("/")
+    base = (config.public_api_url or config.public_web_url).rstrip("/")
     return f"{base}{config.api_prefix}/integrations/meta/webhook"
 
 

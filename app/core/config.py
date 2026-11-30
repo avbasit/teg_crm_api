@@ -38,9 +38,11 @@ class Settings(BaseSettings):
     )
     organization_slug: str = "teg"
     api_prefix: str = "/api/v1"
-    public_api_url: str | None = None
-    """Public origin of this API for the website-form snippet; defaults to the request's."""
-    public_web_url: str = "https://tegcrm.vercel.app"
+    public_api_url: str | None = "https://crm.tegconsultancy.com"
+    """Public address shown in webhook URLs and snippets. TEG's own domain proxies
+    ``/api/v1/*`` to this API, so these addresses never change if Vercel's do.
+    Set to an empty value to use the request's own address (local development)."""
+    public_web_url: str = "https://crm.tegconsultancy.com"
     """The web app. OAuth callbacks go through it so the session cookie is present."""
 
     # Ad platform integrations (Phase 5). Secrets live only in Vercel / .env.
