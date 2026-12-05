@@ -26,8 +26,8 @@ from app.schemas.campaigns import (
     CampaignUpdate,
 )
 from app.schemas.common import ErrorResponse, Page
-from app.schemas.integrations import AdLinkOut, AdLinksSet
-from app.services import campaign_service, meta_links
+from app.schemas.integrations import AdLinkOut, AdLinksSet, BackfillIn, BackfillOut, MovedLeads
+from app.services import campaign_service, meta_links, meta_service
 
 router = APIRouter(
     prefix="/campaigns", tags=["campaigns"], responses={403: {"model": ErrorResponse}}
@@ -246,3 +246,36 @@ async def meta_links_set(
 ) -> list[AdLinkOut]:
     """Link this campaign to Meta (the most specific link wins when a lead arrives)."""
     return await meta_links.set_links(session, request, current, campaign_id, body.links)
+
+
+@router.post(
+    "/{campaign_id}/meta-links/move-leads",
+    response_model=MovedLeads,
+    responses=ERRORS,
+    dependencies=[EDIT],
+)
+async def meta_links_move_leads(
+    campaign_id: uuid.UUID, request: Request, current: CurrentUserDep, session: DbSession
+) -> MovedLeads:
+    """Move leads already in the CRM from this campaign's linked ads into it."""
+    return MovedLeads(
+        moved=await meta_links.move_existing_leads(session, request, current, campaign_id)
+    )
+
+
+@router.post(
+    "/{campaign_id}/meta-backfill",
+    response_model=BackfillOut,
+    responses={**ERRORS, 503: {"model": ErrorResponse}},
+    dependencies=[EDIT],
+)
+async def meta_backfill(
+    campaign_id: uuid.UUID, body: BackfillIn, current: CurrentUserDep, session: DbSession
+) -> BackfillOut:
+    """Fetch this campaign's past Meta leads (up to 90 days), round-robined to its agents.
+
+    Each call works for a few seconds; repeat with the returned ``cursor`` until ``done``.
+    """
+    return await meta_service.backfill_request(
+        session, current, body.days, body.cursor, campaign_id
+    )

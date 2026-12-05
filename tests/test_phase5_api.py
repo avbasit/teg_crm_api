@@ -11,13 +11,15 @@ import hashlib
 import hmac
 import json
 import random
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.core.config import get_settings
 from app.integrations import meta as meta_module
+from app.services import meta_service
 
 pytestmark = [pytest.mark.anyio, pytest.mark.live_db]
 
@@ -37,6 +39,8 @@ class FakeMeta:
         self.leads: dict[str, dict] = {}
         self.form_leads_list: list[dict] = []
         self.insight_rows: list[dict] = []
+        self.insight_ranges: list[tuple[date, date]] = []
+        self.page_size = 100
         self.subscribed: list[str] = []
 
     def authorize_url(self, state: str, redirect_uri: str) -> str:
@@ -75,7 +79,17 @@ class FakeMeta:
     async def form_leads(self, form_id: str, page_token: str, since: int):
         return self.form_leads_list
 
+    async def form_leads_page(self, form_id: str, page_token: str, since: int, after):
+        start = int(after or 0)
+        rows = [
+            lead for lead in self.form_leads_list
+            if datetime.strptime(lead["created_time"], "%Y-%m-%dT%H:%M:%S%z").timestamp() > since
+        ]  # fmt: skip
+        end = start + self.page_size
+        return rows[start:end], (str(end) if end < len(rows) else None)
+
     async def insights(self, account_id: str, token: str, since: date, until: date):
+        self.insight_ranges.append((since, until))
         return self.insight_rows
 
     async def children(self, parent: str, edge: str, token: str):
@@ -438,3 +452,141 @@ async def test_elementor_webhook_lands_in_the_forms_campaign(client, make_user):
     assert lead["country_of_interest"] == "Portugal"
     detail = (await client.get(f"/api/v1/leads/{lead['id']}")).json()
     assert detail["notes"] == "Is D2 open for families?"
+
+
+# --- Fetch past leads (5 Dec 2026) ------------------------------------------------------------
+
+
+def days_ago(lead: dict, days: int) -> dict:
+    lead["created_time"] = (datetime.now(UTC) - timedelta(days=days)).strftime(
+        "%Y-%m-%dT%H:%M:%S+0000"
+    )
+    return lead
+
+
+async def run_backfill(client, url: str, days: int) -> dict:
+    """Call the endpoint until done (as the page does) and add the counts up."""
+    totals = {"created": 0, "skipped": 0, "failed": 0, "other_campaigns": 0, "spend_rows": 0}
+    cursor, calls = None, 0
+    while True:
+        response = await client.post(url, json={"days": days, "cursor": cursor})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        for key in totals:
+            totals[key] += body[key]
+        calls += 1
+        if body["done"]:
+            return totals | {"calls": calls}
+        cursor = body["cursor"]
+        assert cursor and calls < 50
+
+
+async def test_fetch_past_leads_for_a_campaign_round_robins_them(
+    client, make_user, fake_meta, monkeypatch
+):
+    monkeypatch.setattr(meta_service, "STEP_SECONDS", 0.0)  # one lead per request: tests the cursor
+    agents = [await make_user("agent"), await make_user("agent")]
+    await sign_in(client, await make_user("administrator"))
+    card = await connect(client, fake_meta)
+    assert card["assign_mode"] == "unassigned"  # past leads are round-robined anyway
+    account, cid = card["ad_accounts"][0]["id"], fake_meta.campaign_id
+    made = await client.post(
+        "/api/v1/campaigns", json={"name": "Meta - Caribbean", "campaign_type": "paid_social"}
+    )
+    campaign = made.json()
+    await client.put(
+        f"/api/v1/campaigns/{campaign['id']}/agents",
+        json={"agents": [{"user_id": str(a.id)} for a in agents]},
+    )
+    await client.put(
+        f"/api/v1/campaigns/{campaign['id']}/meta-links",
+        json={"links": [{"level": "campaign", "ad_account_id": account, "campaign_id": cid,
+                         "campaign_name": "D2 Lahore Nov"}]},
+    )  # fmt: skip
+
+    ours = [days_ago(fake_meta.make_lead(f"old{i}", phone()), 10) for i in range(3)]
+    elsewhere = days_ago(fake_meta.make_lead("old-other", phone()), 10)
+    elsewhere["campaign_id"], elsewhere["campaign_name"] = "other-camp", "Somebody else's"
+    organic = days_ago(fake_meta.make_lead("old-organic", phone()), 10)
+    del organic["campaign_id"], organic["adset_id"], organic["ad_id"]
+    too_old = days_ago(fake_meta.make_lead("old-95", phone()), 95)
+    fake_meta.form_leads_list = [*ours, elsewhere, organic, too_old]
+    fake_meta.page_size = 2
+    fake_meta.insight_rows = []
+
+    url = f"/api/v1/campaigns/{campaign['id']}/meta-backfill"
+    assert (await client.post(url, json={"days": 91})).status_code == 422
+    first = await run_backfill(client, url, 30)
+    assert first["created"] == 3 and first["other_campaigns"] == 2 and first["calls"] > 3
+    starts = sorted(since for since, _ in fake_meta.insight_ranges)
+    assert (fake_meta.insight_ranges[-1][1] - starts[0]).days == 29  # 30 days of spend
+
+    leads = (await client.get("/api/v1/leads", params={"campaign_id": campaign["id"]})).json()[
+        "items"
+    ]
+    owners = sorted(lead["owner"]["id"] for lead in leads)
+    assert len(leads) == 3 and set(owners) == {str(a.id) for a in agents}  # equal turns
+    assert await leads_from(client, "Somebody else's") == []  # nothing created elsewhere
+
+    again = await run_backfill(client, url, 30)
+    assert again["created"] == 0 and again["skipped"] == 3  # safe to run twice
+
+    report = (
+        await client.get("/api/v1/reports/marketing", params={"campaign_id": campaign["id"]})
+    ).json()
+    by_day = {d["day"]: d["leads"] for d in report["daily"] if d["leads"]}
+    expected = (datetime.now(UTC) - timedelta(days=10)).astimezone(ZoneInfo("Asia/Dubai")).date()
+    assert by_day == {str(expected): 3}  # counted on the day they were submitted
+
+    await sign_in(client, agents[0])
+    assert (await client.post(url, json={"days": 7})).status_code == 403
+
+
+async def test_fetch_past_leads_for_everything(client, make_user, fake_meta):
+    await sign_in(client, await make_user("administrator"))
+    await connect(client, fake_meta)
+    fake_meta.form_leads_list = [days_ago(fake_meta.make_lead("all1", phone()), 60)]
+    fake_meta.insight_rows = []
+    url = "/api/v1/integrations/meta/backfill"
+    short = await run_backfill(client, url, 30)
+    assert short["created"] == 0 and short["calls"] == 1
+    full = await run_backfill(client, url, 90)
+    assert full["created"] == 1 and full["other_campaigns"] == 0
+    [lead] = await leads_from(client, "D2 Lahore Nov")  # auto campaign, as a live lead
+    assert lead["owner"] is None  # nobody in that campaign's round-robin yet
+    bad = await client.post(url, json={"days": 30, "cursor": "not-a-cursor"})
+    assert bad.status_code == 422
+
+
+async def test_linking_can_move_leads_already_in_the_crm(client, make_user, fake_meta):
+    agent = await make_user("agent")
+    await sign_in(client, await make_user("administrator"))
+    card = await connect(client, fake_meta)
+    account, cid = card["ad_accounts"][0]["id"], fake_meta.campaign_id
+    fake_meta.make_lead("move1", phone())
+    await deliver(client, fake_meta, "move1")  # lands in the auto campaign, unassigned
+    [before] = await leads_from(client, "D2 Lahore Nov")
+
+    made = await client.post(
+        "/api/v1/campaigns", json={"name": "Meta - Moved here", "campaign_type": "paid_social"}
+    )
+    campaign = made.json()
+    await client.put(
+        f"/api/v1/campaigns/{campaign['id']}/agents", json={"agents": [{"user_id": str(agent.id)}]}
+    )
+    await client.put(
+        f"/api/v1/campaigns/{campaign['id']}/meta-links",
+        json={"links": [{"level": "adset", "ad_account_id": account, "campaign_id": cid,
+                         "campaign_name": "D2 Lahore Nov", "adset_id": f"{cid}-set",
+                         "adset_name": "Lahore 25-45"}]},
+    )  # fmt: skip
+    assert await leads_from(client, "Meta - Moved here") == []  # linking alone moves nothing
+    move = f"/api/v1/campaigns/{campaign['id']}/meta-links/move-leads"
+    moved = await client.post(move, json={})
+    assert moved.status_code == 200 and moved.json() == {"moved": 1}
+    [after] = await leads_from(client, "Meta - Moved here")
+    assert after["id"] == before["id"] and after["owner"]["id"] == str(agent.id)
+    timeline = (await client.get(f"/api/v1/leads/{after['id']}/activities")).json()
+    edit = next(a for a in timeline if a["type"] == "edit")
+    assert edit["meta"]["changes"]["campaign"] == ["D2 Lahore Nov", "Meta - Moved here"]
+    assert (await client.post(move, json={})).json() == {"moved": 0}

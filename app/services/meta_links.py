@@ -18,11 +18,11 @@ from app.core.errors import invalid, not_found
 from app.core.secret_box import decrypt
 from app.integrations.meta import MetaError, get_meta
 from app.models.ads import Ad, AdAccount, AdCampaign, AdSet, Integration
-from app.models.leads import Campaign, Lead
+from app.models.leads import Activity, Campaign, Lead, LeadAssignment
 from app.repositories.audit_repository import add_audit_log
 from app.schemas.integrations import AdLinkIn, AdLinkOut, AdNode, LinkedTo
 from app.services.access import CurrentUser
-from app.services.intake_service import now_utc
+from app.services.intake_service import next_agent, now_utc
 from app.services.meta_service import PROVIDER, get_integration
 
 EDGES = {"campaigns": "campaigns", "adsets": "adsets", "ads": "ads"}
@@ -270,3 +270,87 @@ async def set_links(
     )
     await session.commit()
     return await list_links(session, current, campaign.id)
+
+
+async def move_existing_leads(
+    session: AsyncSession, request: Request, current: CurrentUser, campaign_id: uuid.UUID
+) -> int:
+    """Move leads from ads linked here (most specific link wins) into this campaign.
+
+    Leads that already have an agent keep them; unassigned ones join this campaign's
+    round-robin. Each lead's timeline records the move.
+    """
+    campaign = await session.get(Campaign, campaign_id)
+    if (
+        campaign is None
+        or campaign.organization_id != current.organization_id
+        or campaign.deleted_at
+    ):
+        raise not_found("Campaign")
+    target = func.coalesce(Ad.crm_campaign_id, AdSet.crm_campaign_id, AdCampaign.crm_campaign_id)
+    rows = (
+        await session.execute(
+            select(Lead, Campaign.name)
+            .join(Ad, Ad.id == Lead.ad_id)
+            .join(AdSet, AdSet.id == Ad.ad_set_id)
+            .join(AdCampaign, AdCampaign.id == AdSet.ad_campaign_id)
+            .join(Campaign, Campaign.id == Lead.campaign_id)
+            .where(
+                Lead.organization_id == current.organization_id,
+                Lead.deleted_at.is_(None),
+                Lead.campaign_id != campaign.id,
+                target == campaign.id,
+            )
+            .order_by(Lead.created_at)
+        )
+    ).all()
+    now = now_utc()
+    for lead, old_name in rows:
+        lead.campaign_id = campaign.id
+        session.add(
+            Activity(
+                organization_id=current.organization_id,
+                lead_id=lead.id,
+                user_id=current.user.id,
+                type="edit",
+                occurred_at=now,
+                meta={"changes": {"campaign": [old_name, campaign.name]}, "reason": "meta_link"},
+            )
+        )
+        if lead.owner_user_id is None:
+            owner = await next_agent(session, campaign.id)
+            if owner:
+                lead.owner_user_id = owner
+                lead.times_assigned = (lead.times_assigned or 0) + 1
+                lead.last_assigned_at = now
+                session.add(
+                    Activity(
+                        organization_id=current.organization_id,
+                        lead_id=lead.id,
+                        user_id=None,
+                        type="assigned",
+                        occurred_at=now,
+                        meta={"from": None, "to": str(owner), "reason": "round_robin"},
+                    )
+                )
+                session.add(
+                    LeadAssignment(
+                        lead_id=lead.id,
+                        to_user_id=owner,
+                        assigned_by_user_id=current.user.id,
+                        reason="round_robin",
+                    )
+                )
+    if rows:
+        add_audit_log(
+            session,
+            organization_id=current.organization_id,
+            actor_user_id=current.user.id,
+            entity_type="campaign",
+            entity_id=campaign.id,
+            action="meta_leads_moved",
+            changes={"leads": [0, len(rows)]},
+            request=request,
+        )
+    await session.commit()
+    return len(rows)

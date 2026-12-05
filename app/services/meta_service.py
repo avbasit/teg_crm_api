@@ -4,17 +4,24 @@ Decisions (25 Nov 2026), enforced here:
 - One CRM campaign per Facebook ad campaign, **created automatically** on its first lead.
 - Until go-live, leads go to **Unassigned** (``settings.assign_mode = "unassigned"``);
   switching to ``"campaign"`` uses the campaign's round-robin and duplicate routing.
-- No backfill of past leads on connect; the sync only looks back a day at most.
+- No automatic backfill on connect; the sync only looks back a day at most.
+- "Fetch past leads" (5 Dec 2026) pulls up to 90 days on request, for everything or for
+  one CRM campaign. Past leads always use the campaign's round-robin (and duplicate
+  rules), whatever the assign mode; the same request backfills ad spend for the period.
 - Tokens are stored encrypted; the long-lived user token lasts about 60 days, Page
   tokens don't expire. An expired token marks the integration "needs reconnect".
 """
 
+import base64
 import json
 import logging
+import time
 import uuid
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import Request
@@ -22,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.errors import AppError, forbidden, invalid
+from app.core.errors import AppError, forbidden, invalid, not_found
 from app.core.secret_box import SecretBoxError, decrypt, encrypt, read_state, sign_state
 from app.integrations.meta import MetaError, get_meta, valid_signature
 from app.models.ads import (
@@ -38,6 +45,7 @@ from app.models.intake import WebhookEvent
 from app.models.leads import Campaign, Lead
 from app.models.organization import Organization
 from app.repositories.audit_repository import add_audit_log
+from app.schemas.integrations import BackfillOut
 from app.services.access import CurrentUser
 from app.services.intake_service import Assignment, Incoming, Ingestor, Outcome, now_utc
 
@@ -382,8 +390,14 @@ async def ingest_lead(
     integration: Integration,
     data: dict[str, Any],
     form_name: str | None = None,
+    *,
+    round_robin: bool = False,
 ) -> Outcome:
-    """Create a CRM lead from a Meta lead (idempotent on the leadgen id)."""
+    """Create a CRM lead from a Meta lead (idempotent on the leadgen id).
+
+    ``round_robin`` forces the campaign's own assignment (used for past leads);
+    otherwise the integration's assign mode decides.
+    """
     external_id = str(data["id"])
     exists = await session.scalar(
         select(Lead.id).where(
@@ -420,7 +434,9 @@ async def ingest_lead(
         campaign,
         channel="digital",
         actor_id=None,
-        assignment=Assignment(mode="unassigned") if mode == "unassigned" else None,
+        assignment=Assignment(mode="unassigned")
+        if mode == "unassigned" and not round_robin
+        else None,
     )
     incoming = Incoming(
         answers=answers,
@@ -573,6 +589,207 @@ async def sync_leads(session: AsyncSession, integration: Integration) -> dict[st
     return counts
 
 
+# --- Fetch past leads (on request) ----------------------------------------------------------
+
+BACKFILL_MAX_DAYS = 90  # Meta keeps lead-form leads for 90 days
+SPEND_CHUNK_DAYS = 7
+STEP_SECONDS = 8.0  # each request stays well inside the hosting time limit; the page repeats it
+
+
+@dataclass
+class BackfillStep:
+    """What one request of "Fetch past leads" did; ``cursor`` continues it when not done."""
+
+    created: int = 0
+    skipped: int = 0
+    failed: int = 0
+    other_campaigns: int = 0
+    spend_rows: int = 0
+    stage: Literal["leads", "spend"] = "leads"
+    done: bool = False
+    cursor: str | None = None
+
+
+def _encode(state: dict[str, Any]) -> str:
+    return base64.urlsafe_b64encode(json.dumps(state, separators=(",", ":")).encode()).decode()
+
+
+def _decode(cursor: str) -> dict[str, Any]:
+    try:
+        state = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        assert isinstance(state, dict)
+        assert {"d", "since", "c", "stage", "p", "f", "a", "i", "s"} <= state.keys()
+    except (ValueError, AssertionError) as exc:
+        raise invalid("invalid_cursor", "Start the fetch again.") from exc
+    return state
+
+
+async def _link_targets(
+    session: AsyncSession, org_id: uuid.UUID
+) -> Callable[[dict[str, Any]], uuid.UUID | None]:
+    """Which CRM campaign a Meta lead would go to by its links (as ``_route``, read-only)."""
+    in_org = (AdCampaign.organization_id == org_id, AdCampaign.provider == PROVIDER)
+    ads = dict(
+        (
+            await session.execute(
+                select(Ad.external_id, Ad.crm_campaign_id)
+                .join(AdSet, AdSet.id == Ad.ad_set_id)
+                .join(AdCampaign, AdCampaign.id == AdSet.ad_campaign_id)
+                .where(*in_org, Ad.crm_campaign_id.is_not(None))
+            )
+        ).all()
+    )
+    sets = dict(
+        (
+            await session.execute(
+                select(AdSet.external_id, AdSet.crm_campaign_id)
+                .join(AdCampaign, AdCampaign.id == AdSet.ad_campaign_id)
+                .where(*in_org, AdSet.crm_campaign_id.is_not(None))
+            )
+        ).all()
+    )
+    campaigns = dict(
+        (
+            await session.execute(
+                select(AdCampaign.external_id, AdCampaign.crm_campaign_id).where(
+                    *in_org, AdCampaign.crm_campaign_id.is_not(None)
+                )
+            )
+        ).all()
+    )
+
+    def target(data: dict[str, Any]) -> uuid.UUID | None:
+        if not data.get("campaign_id"):
+            return campaigns.get("organic")
+        for key, links in (("ad_id", ads), ("adset_id", sets), ("campaign_id", campaigns)):
+            value = data.get(key)
+            if value and str(value) in links:
+                return links[str(value)]
+        return None
+
+    return target
+
+
+async def backfill(
+    session: AsyncSession,
+    integration: Integration,
+    *,
+    days: int,
+    campaign_id: uuid.UUID | None = None,
+    cursor: str | None = None,
+    budget: float | None = None,
+) -> BackfillStep:
+    """Fetch past leads (then ad spend) for up to 90 days, a few seconds at a time.
+
+    Leads are read form by form from every selected Page. With ``campaign_id`` only
+    leads whose links lead to that CRM campaign are created. Each lead goes through
+    the same routing and duplicate rules as a live one and is round-robined; leads
+    already in the CRM are skipped, so running it again is safe.
+    """
+    started = time.monotonic()
+    budget = STEP_SECONDS if budget is None else budget
+    scope = str(campaign_id) if campaign_id else None
+    if cursor:
+        state = _decode(cursor)
+        if state["c"] != scope:
+            raise invalid("invalid_cursor", "Start the fetch again.")
+    else:
+        days = max(1, min(days, BACKFILL_MAX_DAYS))
+        since = now_utc() - timedelta(days=days)
+        state = {"d": days, "since": int(since.timestamp()), "c": scope, "stage": "leads",
+                 "p": 0, "f": 0, "a": None, "i": 0, "s": days - 1}  # fmt: skip
+    step = BackfillStep()
+    target = await _link_targets(session, integration.organization_id) if campaign_id else None
+    pages = sorted(
+        (p for p in integration.pages if p.is_selected and p.page_token_encrypted),
+        key=lambda p: p.external_page_id,
+    )
+
+    progressed = False  # every request moves forward, however slow Meta is
+
+    def out_of_time() -> bool:
+        return progressed and time.monotonic() - started > budget
+
+    async def pause() -> BackfillStep:
+        await session.commit()
+        step.stage, step.cursor = state["stage"], _encode(state)
+        return step
+
+    try:
+        if state["stage"] == "leads":
+            while state["p"] < len(pages):
+                page = pages[state["p"]]
+                token = decrypt(page.page_token_encrypted or "")
+                forms = sorted(
+                    await get_meta().forms(page.external_page_id, token), key=lambda f: str(f["id"])
+                )
+                while state["f"] < len(forms):
+                    if out_of_time():
+                        return await pause()
+                    form = forms[state["f"]]
+                    rows, next_after = await get_meta().form_leads_page(
+                        str(form["id"]), token, state["since"], state["a"]
+                    )
+                    while state["i"] < len(rows):
+                        if out_of_time():
+                            return await pause()
+                        row = rows[state["i"]]
+                        state["i"] += 1
+                        progressed = True
+                        if target is not None and target(row) != campaign_id:
+                            step.other_campaigns += 1
+                            continue
+                        outcome = await ingest_lead(
+                            session, integration, row, form.get("name"), round_robin=True
+                        )
+                        setattr(step, outcome.status, getattr(step, outcome.status) + 1)
+                    await session.commit()
+                    state["a"], state["i"] = next_after, 0
+                    if next_after is None:
+                        state["f"] += 1
+                state["p"], state["f"] = state["p"] + 1, 0
+            state["stage"] = "spend"
+        while state["s"] >= 0:
+            if out_of_time():
+                return await pause()
+            newest = max(state["s"] - SPEND_CHUNK_DAYS + 1, 0)
+            step.spend_rows += await sync_spend_range(session, integration, state["s"], newest)
+            progressed = True
+            state["s"] = newest - 1
+    except MetaError as exc:
+        integration.last_error = f"Fetch past leads: {exc}"
+        if exc.expired:
+            integration.status = "needs_reconnect"
+        await session.commit()  # keep the leads already created; running again skips them
+        raise invalid("meta_error", f"Meta: {exc}") from exc
+    await session.commit()
+    step.stage, step.done = "spend", True
+    return step
+
+
+async def backfill_request(
+    session: AsyncSession,
+    current: CurrentUser,
+    days: int,
+    cursor: str | None,
+    campaign_id: uuid.UUID | None = None,
+) -> BackfillOut:
+    """One step of "Fetch past leads" for the signed-in user's organisation."""
+    integration = await get_integration(session, current.organization_id)
+    if integration is None or integration.status != "connected":
+        raise invalid("not_connected", "Connect Meta first (Settings › Integrations).")
+    if campaign_id is not None:
+        campaign = await session.get(Campaign, campaign_id)
+        if (
+            campaign is None
+            or campaign.organization_id != current.organization_id
+            or campaign.deleted_at
+        ):
+            raise not_found("Campaign")
+    step = await backfill(session, integration, days=days, campaign_id=campaign_id, cursor=cursor)
+    return BackfillOut(**asdict(step))
+
+
 def _platform_leads(row: dict[str, Any]) -> int:
     for action in row.get("actions") or []:
         if action.get("action_type") in LEAD_ACTIONS:
@@ -582,6 +799,13 @@ def _platform_leads(row: dict[str, Any]) -> int:
 
 async def sync_spend(session: AsyncSession, integration: Integration, days: int = 3) -> int:
     """Pull spend per ad per day for the last few days (late attribution changes them)."""
+    return await sync_spend_range(session, integration, days - 1, 0)
+
+
+async def sync_spend_range(
+    session: AsyncSession, integration: Integration, oldest: int, newest: int
+) -> int:
+    """Pull spend per ad per day from ``oldest`` to ``newest`` days ago (account's own dates)."""
     if not integration.access_token_encrypted:
         return 0
     token = decrypt(integration.access_token_encrypted)
@@ -592,7 +816,10 @@ async def sync_spend(session: AsyncSession, integration: Integration, days: int 
         today = now_utc().astimezone(ZoneInfo(account.timezone or "Asia/Dubai")).date()
         try:
             rows = await get_meta().insights(
-                account.external_account_id, token, today - timedelta(days=days - 1), today
+                account.external_account_id,
+                token,
+                today - timedelta(days=oldest),
+                today - timedelta(days=newest),
             )
         except MetaError as exc:
             integration.last_error = f"{account.name}: {exc}"

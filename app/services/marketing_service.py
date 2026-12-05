@@ -41,6 +41,9 @@ from app.services.report_service import (
 
 MENU = "dashboard.marketing"
 AD_SOURCES = ("facebook",)  # TikTok, LinkedIn and Snapchat join when their connectors do
+# A lead counts on the day the person submitted the form, so fetched past leads line up
+# with the spend of that day (live leads: practically the same as created_at).
+LEAD_TIME = func.coalesce(Lead.source_created_at, Lead.created_at)
 
 
 def _rates(settings: dict[str, Any], deal_currency: str) -> dict[str, Decimal]:
@@ -137,7 +140,7 @@ async def marketing(
                 )
                 .select_from(Lead)
                 .join(LeadStatus, LeadStatus.id == Lead.status_id)
-                .where(*lead_base, Lead.created_at >= start, Lead.created_at < end)
+                .where(*lead_base, LEAD_TIME >= start, LEAD_TIME < end)
             )
         ).one()
 
@@ -166,12 +169,12 @@ async def marketing(
     spend_by_day: dict[date, float] = defaultdict(float)
     for r in now_spend:
         spend_by_day[r[3]] += convert(r[5], r[4])
-    day = _local_day(Lead.created_at, w.tz)
+    day = _local_day(LEAD_TIME, w.tz)
     leads_by_day = dict(
         (
             await session.execute(
                 select(day, func.count())
-                .where(*lead_base, Lead.created_at >= w.start, Lead.created_at < w.end)
+                .where(*lead_base, LEAD_TIME >= w.start, LEAD_TIME < w.end)
                 .group_by(day)
             )
         ).all()
@@ -208,7 +211,7 @@ async def marketing(
             .join(Ad, Ad.id == Lead.ad_id)
             .join(AdSet, AdSet.id == Ad.ad_set_id)
             .join(AdCampaign, and_(AdCampaign.id == AdSet.ad_campaign_id, *ad_campaign_scope))
-            .where(*lead_base, Lead.created_at >= w.start, Lead.created_at < w.end)
+            .where(*lead_base, LEAD_TIME >= w.start, LEAD_TIME < w.end)
             .group_by(AdCampaign.id, AdSet.id, Ad.id)
         )
     ).all()

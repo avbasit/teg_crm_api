@@ -126,6 +126,35 @@ class AdLinksSet(BaseModel):
     links: list[AdLinkIn] = Field(max_length=200)
 
 
+class BackfillIn(BaseModel):
+    """`POST …/meta/backfill`: fetch past leads (and ad spend) for the last N days.
+
+    Each call works for a few seconds; send ``cursor`` back until ``done`` is true.
+    """
+
+    days: int = Field(ge=1, le=90)
+    cursor: str | None = Field(default=None, max_length=2000)
+
+
+class BackfillOut(BaseModel):
+    """What one call of "Fetch past leads" did (add the counts up across calls)."""
+
+    created: int
+    skipped: int = Field(description="Already in the CRM, or blocked by duplicate rules.")
+    failed: int = Field(description="No phone number or email.")
+    other_campaigns: int = Field(description="Leads that belong to other CRM campaigns.")
+    spend_rows: int
+    stage: Literal["leads", "spend"]
+    done: bool
+    cursor: str | None
+
+
+class MovedLeads(BaseModel):
+    """`POST /campaigns/{id}/meta-links/move-leads`."""
+
+    moved: int
+
+
 class SyncResult(BaseModel):
     """What a manual or scheduled sync did."""
 

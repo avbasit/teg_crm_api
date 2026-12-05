@@ -52,6 +52,9 @@ class MetaApi(Protocol):
     async def form_leads(  # noqa: D102
         self, form_id: str, page_token: str, since: int
     ) -> list[dict[str, Any]]: ...
+    async def form_leads_page(  # noqa: D102
+        self, form_id: str, page_token: str, since: int, after: str | None
+    ) -> tuple[list[dict[str, Any]], str | None]: ...
     async def insights(  # noqa: D102
         self, account_id: str, token: str, since: date, until: date
     ) -> list[dict[str, Any]]: ...
@@ -181,18 +184,31 @@ class MetaClient:
             f"{page_id}/leadgen_forms", {"fields": "id,name,status", "access_token": page_token}
         )
 
+    @staticmethod
+    def _lead_params(page_token: str, since: int) -> dict[str, Any]:
+        filtering = f'[{{"field":"time_created","operator":"GREATER_THAN","value":{since}}}]'
+        return {
+            "fields": LEAD_FIELDS,
+            "filtering": filtering,
+            "access_token": page_token,
+            "limit": 100,
+        }
+
     async def form_leads(self, form_id: str, page_token: str, since: int) -> list[dict[str, Any]]:
         """A form's leads created after ``since`` (Unix time)."""
-        filtering = f'[{{"field":"time_created","operator":"GREATER_THAN","value":{since}}}]'
-        return await self._all(
-            f"{form_id}/leads",
-            {
-                "fields": LEAD_FIELDS,
-                "filtering": filtering,
-                "access_token": page_token,
-                "limit": 100,
-            },
-        )
+        return await self._all(f"{form_id}/leads", self._lead_params(page_token, since))
+
+    async def form_leads_page(
+        self, form_id: str, page_token: str, since: int, after: str | None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One page (up to 100) of a form's leads, and the cursor for the next page."""
+        params = self._lead_params(page_token, since)
+        if after:
+            params["after"] = after
+        body = await self._call("GET", f"{form_id}/leads", params)
+        paging = body.get("paging") or {}
+        next_after = (paging.get("cursors") or {}).get("after") if paging.get("next") else None
+        return body.get("data", []), next_after
 
     async def insights(
         self, account_id: str, token: str, since: date, until: date

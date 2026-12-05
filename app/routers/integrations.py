@@ -26,6 +26,8 @@ from app.schemas.integrations import (
     AdAccountOut,
     AdNode,
     AssignModeIn,
+    BackfillIn,
+    BackfillOut,
     ConnectUrl,
     IntegrationOut,
     PageOut,
@@ -211,6 +213,23 @@ async def meta_sync(body: SyncIn, current: CurrentUserDep, session: DbSession) -
     if body.what == "leads":
         return SyncResult(**await meta_service.sync_leads(session, integration))
     return SyncResult(spend_rows=await meta_service.sync_spend(session, integration))
+
+
+@router.post(
+    "/meta/backfill",
+    response_model=BackfillOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission(MENU, "edit")],
+)
+async def meta_backfill(
+    body: BackfillIn, current: CurrentUserDep, session: DbSession
+) -> BackfillOut:
+    """Fetch past leads from every form (up to 90 days) plus ad spend for the period.
+
+    Leads go to their linked CRM campaigns and are round-robined. Each call works for a
+    few seconds; repeat with the returned ``cursor`` until ``done``.
+    """
+    return await meta_service.backfill_request(session, current, body.days, body.cursor)
 
 
 @router.delete(
