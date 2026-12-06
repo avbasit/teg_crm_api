@@ -78,3 +78,4 @@ class Program(UuidPrimaryKeyMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(Text)
     country: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_business_formation: Mapped[bool] = mapped_column(Boolean, default=False)

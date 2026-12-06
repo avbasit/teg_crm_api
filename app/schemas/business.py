@@ -1,0 +1,112 @@
+"""Business Formation: company records on a client's lead."""
+
+import uuid
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.schemas.common import ApiModel
+from app.schemas.users import UserRef
+
+Jurisdiction = Literal["mainland", "freezone"]
+Obligation = Literal["renewal", "ct_filing", "vat_filing"]
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
+def _blank_to_none(value: object) -> object:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+class BusinessEntityFields(BaseModel):
+    """Fields shared by create and update (requirements: Company records > Fields)."""
+
+    client_name: str | None = Field(default=None, max_length=200)
+    company_name: str | None = Field(default=None, max_length=200)
+    phone: str | None = Field(default=None, max_length=40, description="Stored as E.164.")
+    email: str | None = Field(default=None, pattern=EMAIL_PATTERN, max_length=254)
+    residential_address: str | None = Field(default=None, max_length=500)
+    country: str | None = Field(
+        default=None, pattern=r"^[A-Z]{2}$", description="ISO 3166 code, e.g. GB, AE."
+    )
+    city: str | None = Field(default=None, max_length=100)
+    jurisdiction_type: Jurisdiction | None = None
+    jurisdiction_name: str | None = Field(
+        default=None, max_length=200, description="Licensing authority or free zone."
+    )
+    registration_date: date | None = None
+    renewal_date: date | None = Field(
+        default=None, description="Defaults to one year after the registration date."
+    )
+    ct_registered_by_teg: bool | None = None
+    vat_registered_by_teg: bool | None = None
+    ct_filing_date: date | None = Field(default=None, description="Next CT filing due date.")
+    vat_first_filing_date: date | None = Field(default=None, description="First VAT filing due.")
+    remarks: str | None = Field(default=None, max_length=5000)
+
+    _clean = field_validator(
+        "client_name", "company_name", "phone", "email", "residential_address", "city",
+        "jurisdiction_name", "remarks", mode="before",
+    )(_blank_to_none)  # fmt: skip
+
+
+class BusinessEntityCreate(BusinessEntityFields):
+    """`POST /leads/{id}/business-entities`. Name, phone and email default to the lead's."""
+
+    company_name: str = Field(min_length=1, max_length=200)
+    country: str = Field(pattern=r"^[A-Z]{2}$")
+    city: str = Field(min_length=1, max_length=100)
+    jurisdiction_type: Jurisdiction
+    jurisdiction_name: str = Field(min_length=1, max_length=200)
+    registration_date: date
+    ct_registered_by_teg: bool
+    vat_registered_by_teg: bool
+
+
+class BusinessEntityUpdate(BusinessEntityFields):
+    """`PATCH /business-entities/{id}`: send only what changes."""
+
+
+class LeadRef(BaseModel):
+    """The client's lead."""
+
+    id: uuid.UUID
+    full_name: str
+    owner: UserRef | None
+
+
+class NextDue(BaseModel):
+    """The nearest open obligation."""
+
+    obligation: Obligation
+    due_date: date
+    days_left: int = Field(description="Negative when overdue.")
+
+
+class BusinessEntityOut(ApiModel):
+    """A company record, with the next renewal, CT and VAT dates."""
+
+    id: uuid.UUID
+    lead: LeadRef
+    client_name: str
+    company_name: str
+    phone: str | None
+    email: str | None
+    residential_address: str | None
+    country: str
+    city: str
+    jurisdiction_type: Jurisdiction
+    jurisdiction_name: str
+    registration_date: date
+    renewal_date: date
+    ct_registered_by_teg: bool
+    vat_registered_by_teg: bool
+    ct_filing_date: date | None
+    vat_first_filing_date: date | None
+    next_vat_date: date | None = Field(description="Next quarterly VAT due date from today.")
+    next_due: NextDue | None
+    status: Literal["active", "liquidated"]
+    liquidated_at: datetime | None
+    remarks: str | None
+    created_at: datetime
+    updated_at: datetime

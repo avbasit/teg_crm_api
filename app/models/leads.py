@@ -143,6 +143,9 @@ class Lead(UuidPrimaryKeyMixin, TimestampMixin, Base):
     campaign_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("campaigns.id")
     )
+    program_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("programs.id")
+    )
     owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id")
     )
@@ -205,6 +208,7 @@ class Lead(UuidPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[LeadStatus] = relationship(lazy="joined")
     owner: Mapped[User | None] = relationship(lazy="joined")
     campaign: Mapped[Campaign | None] = relationship(lazy="joined")
+    program: Mapped[Program | None] = relationship(lazy="joined")
     lead_labels: Mapped[list[LeadLabel]] = relationship(
         lazy="selectin", cascade="all, delete-orphan"
     )

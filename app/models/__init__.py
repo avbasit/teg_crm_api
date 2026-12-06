@@ -14,6 +14,7 @@ from app.models.ads import (
     IntegrationPage,
 )
 from app.models.base import Base
+from app.models.business import BusinessEntity
 from app.models.configuration import Label, LeadStatus, Market, Program
 from app.models.identity import (
     AppMenu,
@@ -43,6 +44,7 @@ __all__ = [
     "Ad",
     "AdAccount",
     "AdCampaign",
+    "BusinessEntity",
     "AdInsightDaily",
     "AdSet",
     "Integration",

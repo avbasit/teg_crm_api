@@ -395,6 +395,7 @@ class Ingestor:
         lead = Lead(
             organization_id=self.org.id,
             campaign_id=self.campaign.id,
+            program_id=self.campaign.program_id,
             status_id=self.initial_status.id,
             first_name=(first or "Unknown")[:100],
             last_name=last[:100] if last else None,

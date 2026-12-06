@@ -20,7 +20,7 @@ from app.core.csv_export import to_csv
 from app.core.errors import conflict, forbidden, invalid, not_found
 from app.core.phone import normalise_phone
 from app.core.viewer_time import timezone_for
-from app.models.configuration import Label, LeadStatus
+from app.models.configuration import Label, LeadStatus, Program
 from app.models.identity import User
 from app.models.leads import Activity, Campaign, Lead, LeadAssignment, LeadLabel, Task
 from app.models.organization import Organization
@@ -38,6 +38,7 @@ from app.schemas.leads import (
     LeadDetail,
     LeadListItem,
     LeadUpdate,
+    ProgramRef,
     StatusRef,
     TaskCreate,
     TaskLead,
@@ -163,6 +164,7 @@ def to_list_item(lead: Lead, now: datetime) -> LeadListItem:
             key=lambda label: label.name,
         ),
         campaign=CampaignRef.model_validate(lead.campaign) if lead.campaign else None,
+        program=ProgramRef.model_validate(lead.program) if lead.program else None,
         owner=UserRef.model_validate(lead.owner) if lead.owner else None,
         source=lead.source,
         sub_source=lead.sub_source,
@@ -340,6 +342,7 @@ async def create_lead(
     if owner_id != current.user.id and not current.can(MENU, "assign"):
         raise forbidden("You can only add leads for yourself.")
     await _check_owner(session, current, owner_id)
+    campaign = None
     if data.campaign_id:
         campaign = await session.get(Campaign, data.campaign_id)
         if campaign is None or campaign.organization_id != current.organization_id:
@@ -350,6 +353,7 @@ async def create_lead(
         organization_id=current.organization_id,
         owner_user_id=owner_id,
         campaign_id=data.campaign_id,
+        program_id=campaign.program_id if campaign else None,
         status_id=(await _initial_status(session, current)).id,
         first_name=data.first_name.strip(),
         last_name=data.last_name,
@@ -420,6 +424,17 @@ async def update_lead(
     lead = await get_lead(session, current, lead_id)
     before = {field: getattr(lead, field) for field in _EDITABLE}
     changes = data.model_dump(exclude_unset=True)
+    programme_change: list[str | None] | None = None
+    if "program_id" in changes:
+        new_id = changes.pop("program_id")
+        if new_id != lead.program_id:
+            program = await session.get(Program, new_id) if new_id else None
+            if new_id and (program is None or program.organization_id != current.organization_id):
+                raise invalid("unknown_program", "That programme doesn't exist.")
+            programme_change = [lead.program.name if lead.program else None,
+                                program.name if program else None]  # fmt: skip
+            lead.program_id = new_id
+            lead.program = program
     if "first_name" in changes and not (changes["first_name"] or "").strip():
         raise invalid("first_name_required", "First name can't be empty.")
     for field, value in changes.items():
@@ -436,6 +451,8 @@ async def update_lead(
         raise invalid("contact_required", "Keep a phone number or an email address.")
     after = {field: getattr(lead, field) for field in _EDITABLE}
     changed = diff(before, after)
+    if programme_change:
+        changed["programme"] = programme_change
     if changed:
         _add_activity(session, current, lead, "edit", when=now_utc(), meta={"changes": changed})
         await session.commit()

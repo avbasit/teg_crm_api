@@ -140,6 +140,9 @@ class ProgramOut(ApiModel):
     name: str
     country: str | None
     is_active: bool
+    is_business_formation: bool = Field(
+        description="Leads on this programme get the Business Formation tab."
+    )
 
 
 class ProgramCreate(BaseModel):
@@ -148,6 +151,7 @@ class ProgramCreate(BaseModel):
     code: str = Field(pattern=r"^[A-Z][A-Z0-9_]{1,29}$")
     name: str = Field(min_length=1, max_length=100)
     country: str | None = Field(default=None, max_length=60)
+    is_business_formation: bool = False
 
 
 class ProgramUpdate(BaseModel):
@@ -156,6 +160,7 @@ class ProgramUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     country: str | None = Field(default=None, max_length=60)
     is_active: bool | None = None
+    is_business_formation: bool | None = None
 
 
 class MarketOut(ApiModel):

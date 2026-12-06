@@ -452,7 +452,7 @@ async def update_duplicate_rules(
 
 # --- Programmes ---------------------------------------------------------------------
 
-_PROGRAM_FIELDS = ["name", "country", "is_active"]
+_PROGRAM_FIELDS = ["name", "country", "is_active", "is_business_formation"]
 
 
 async def list_programs(session: AsyncSession, current: CurrentUser) -> list[Program]:
@@ -499,7 +499,7 @@ async def update_program(
         raise not_found("Programme")
     before = _fields(program, _PROGRAM_FIELDS)
     for field, value in data.model_dump(exclude_unset=True).items():
-        if field in ("name", "is_active") and value is None:
+        if field in ("name", "is_active", "is_business_formation") and value is None:
             raise invalid("required", f"{field} can't be empty.")
         setattr(program, field, value)
     await _save(

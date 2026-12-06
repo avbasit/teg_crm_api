@@ -15,6 +15,7 @@ from app.core.viewer_time import set_viewer_timezone
 from app.routers import (
     audit_logs,
     auth,
+    business,
     campaigns,
     dashboard,
     health,
@@ -67,6 +68,7 @@ def create_app() -> FastAPI:
         dashboard,
         reports,
         leads,
+        business,
         notifications,
         tasks,
         campaigns,

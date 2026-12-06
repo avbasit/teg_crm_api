@@ -48,7 +48,9 @@ async def test_login_sets_session_and_returns_rights_and_menus(client, make_user
 async def test_agent_sees_only_their_work_and_account_menus(client, make_user):
     agent = await make_user("agent")
     body = await sign_in(client, agent)
-    assert [m["key"] for m in body["menus"]] == ["dashboard", "leads", "tasks", "account"]
+    assert [m["key"] for m in body["menus"]] == [
+        "dashboard", "leads", "tasks", "business_formation", "account"
+    ]  # fmt: skip
     assert (await client.get("/api/v1/users")).status_code == 403
 
 
@@ -359,10 +361,11 @@ async def test_agents_can_read_lookups_but_not_change_them(client, make_user):
 # --- Phase 1 acceptance: each role sees exactly the screens in the rights table ----------
 
 # Screens built so far (is_available) a role can VIEW, per docs/roles-and-permissions.md §4.
-# Every role gets the Overview, My Tasks and My Account (Phases 1-2).
+# Every role gets the Overview, My Tasks, Business Formation and My Account.
 COMMON = {
     "dashboard": ["dashboard.pipeline", "dashboard.productivity"],
     "tasks": [],
+    "business_formation": [],  # same rights as All Leads (Business Formation, 6 Dec 2026)
     "account": [],
 }
 ADMIN_SETTINGS = [

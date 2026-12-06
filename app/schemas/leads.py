@@ -50,6 +50,14 @@ class CampaignRef(ApiModel):
     name: str
 
 
+class ProgramRef(ApiModel):
+    """The programme a lead is for (Business Formation ones get the company tab)."""
+
+    id: uuid.UUID
+    name: str
+    is_business_formation: bool
+
+
 class LeadListItem(BaseModel):
     """One row of the lead table (all 22 Jaldi columns are derivable from this)."""
 
@@ -62,6 +70,7 @@ class LeadListItem(BaseModel):
     status: StatusRef
     labels: list[LabelRef]
     campaign: CampaignRef | None
+    program: ProgramRef | None = None
     owner: UserRef | None
     source: str
     sub_source: str | None
@@ -148,6 +157,7 @@ class LeadUpdate(BaseModel):
     country_of_interest: str | None = Field(default=None, max_length=100)
     budget_text: str | None = Field(default=None, max_length=200)
     deal_value: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    program_id: uuid.UUID | None = Field(default=None, description="null clears the programme.")
 
     _clean = field_validator(
         "last_name",
