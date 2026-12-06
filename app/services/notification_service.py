@@ -1,0 +1,178 @@
+"""The notification bell (decision 6 Dec 2026).
+
+Built from records the CRM already keeps, so no event can be missed and nothing
+else has to change when leads arrive:
+
+- **assigned:** a lead assigned to you (round-robin, by a manager, or in bulk);
+- **duplicate:** a repeat enquiry routed back to you because the person was yours;
+- **task:** one of your open tasks has reached its due time (due now, or overdue);
+- **unassigned:** for people who can see the Unassigned list, a lead waiting there.
+
+Only the last 7 days count, so imported Jaldi history doesn't flood anyone. Each user's
+read state is ``users.notification_state`` = ``{"read_at": iso, "read": [keys]}``:
+everything up to ``read_at`` is read, plus the items opened one by one since.
+"""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.leads import Campaign, Lead, LeadAssignment, Task
+from app.services.access import CurrentUser
+from app.services.intake_service import now_utc
+
+Kind = Literal["assigned", "duplicate", "task", "unassigned"]
+WINDOW = timedelta(days=7)
+LIMIT = 30
+MAX_READ_KEYS = 300
+DUE_NOW = timedelta(minutes=60)  # a task is "due now" for its first hour, then "overdue"
+NOTIFIED_REASONS = ("round_robin", "manual", "bulk", "duplicate_routing")
+TASK_LABELS = {
+    "call_back": "Call back",
+    "send_email": "Send email",
+    "send_whatsapp": "Send WhatsApp",
+    "send_text": "Send text",
+    "meeting": "Meeting",
+}
+
+
+@dataclass
+class Item:
+    """One line in the bell."""
+
+    key: str
+    kind: Kind
+    title: str
+    body: str
+    at: datetime
+    lead_id: uuid.UUID
+    task_id: uuid.UUID | None = None
+    unread: bool = True
+
+
+def _read_state(current: CurrentUser) -> tuple[datetime | None, set[str]]:
+    state: dict[str, Any] = current.user.notification_state or {}
+    read_at = state.get("read_at")
+    return (datetime.fromisoformat(read_at) if read_at else None), set(state.get("read") or [])
+
+
+def _lead_line(name: str | None, campaign: str | None) -> str:
+    return " · ".join(part for part in (name or "Unnamed lead", campaign) if part)
+
+
+async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[Item]]:
+    """Unread count and the latest items, newest first."""
+    now = now_utc()
+    since = now - WINDOW
+    user_id = current.user.id
+    items: list[Item] = []
+
+    assignments = await session.execute(
+        select(
+            LeadAssignment.id,
+            LeadAssignment.reason,
+            LeadAssignment.created_at,
+            Lead.id,
+            Lead.full_name,
+            Campaign.name,
+        )  # fmt: skip
+        .join(Lead, Lead.id == LeadAssignment.lead_id)
+        .outerjoin(Campaign, Campaign.id == Lead.campaign_id)
+        .where(
+            LeadAssignment.to_user_id == user_id,
+            LeadAssignment.created_at >= since,
+            LeadAssignment.reason.in_(NOTIFIED_REASONS),
+            LeadAssignment.assigned_by_user_id.is_distinct_from(user_id),  # not when you take one
+            Lead.deleted_at.is_(None),
+        )
+        .order_by(LeadAssignment.created_at.desc())
+        .limit(LIMIT)
+    )
+    for row_id, reason, at, lead_id, name, campaign in assignments.all():
+        duplicate = reason == "duplicate_routing"
+        items.append(
+            Item(
+                key=f"a:{row_id}",
+                kind="duplicate" if duplicate else "assigned",
+                title="Duplicate lead came back to you"
+                if duplicate
+                else "New lead assigned to you",
+                body=_lead_line(name, campaign),
+                at=at,
+                lead_id=lead_id,
+            )
+        )
+
+    tasks = await session.execute(
+        select(Task.id, Task.type, Task.due_at, Lead.id, Lead.full_name)
+        .join(Lead, Lead.id == Task.lead_id)
+        .where(
+            Task.assigned_to_user_id == user_id,
+            Task.completed_at.is_(None),
+            Task.due_at >= since,
+            Task.due_at <= now,
+            Lead.deleted_at.is_(None),
+        )
+        .order_by(Task.due_at.desc())
+        .limit(LIMIT)
+    )
+    for task_id, task_type, due_at, lead_id, name in tasks.all():
+        overdue = now - due_at > DUE_NOW
+        items.append(
+            Item(
+                key=f"t:{task_id}",
+                kind="task",
+                title="Task overdue" if overdue else "Task due now",
+                body=f"{TASK_LABELS.get(str(task_type), 'Task')} · {name or 'Unnamed lead'}",
+                at=due_at,
+                lead_id=lead_id,
+                task_id=task_id,
+            )
+        )
+
+    if current.can("leads.unassigned", "view"):
+        waiting = await session.execute(
+            select(Lead.id, Lead.full_name, Lead.created_at, Campaign.name)
+            .outerjoin(Campaign, Campaign.id == Lead.campaign_id)
+            .where(
+                Lead.organization_id == current.organization_id,
+                Lead.owner_user_id.is_(None),
+                Lead.deleted_at.is_(None),
+                Lead.created_at >= since,
+            )
+            .order_by(Lead.created_at.desc())
+            .limit(LIMIT)
+        )
+        for lead_id, name, at, campaign in waiting.all():
+            items.append(
+                Item(
+                    key=f"u:{lead_id}",
+                    kind="unassigned",
+                    title="Lead waiting in Unassigned",
+                    body=_lead_line(name, campaign),
+                    at=at,
+                    lead_id=lead_id,
+                )
+            )
+
+    read_at, read_keys = _read_state(current)
+    for item in items:
+        item.unread = (read_at is None or item.at > read_at) and item.key not in read_keys
+    items.sort(key=lambda i: i.at, reverse=True)
+    return sum(1 for i in items if i.unread), items[:LIMIT]
+
+
+async def mark_read(session: AsyncSession, current: CurrentUser, keys: list[str] | None) -> None:
+    """Mark some items read (opened), or everything up to now when no keys are given."""
+    read_at, read_keys = _read_state(current)
+    if not keys:
+        state: dict[str, Any] = {"read_at": now_utc().isoformat(), "read": []}
+    else:
+        merged = list(dict.fromkeys([*keys, *read_keys]))[:MAX_READ_KEYS]
+        state = {"read_at": read_at.isoformat() if read_at else None, "read": merged}
+    current.user.notification_state = state
+    await session.commit()
