@@ -1,6 +1,7 @@
 """`/auth`: sign in, sign out, current user, change password."""
 
 from dataclasses import asdict
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request, Response, status
 
@@ -31,8 +32,33 @@ ERRORS = {
 }
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
+def shared_cookie_domain(request: Request) -> str | None:
+    """The domain to share the session cookie on, if the browser is on it.
+
+    The browser's page address comes from ``Origin`` (sent with POSTs and cross-origin
+    requests) or ``Referer``. A cookie for ``.tegconsultancy.com`` set while on
+    tegcrm.vercel.app would be rejected by the browser, so those keep a host-only one.
+    """
+    domain = (get_settings().session_cookie_domain or "").strip().lower()
+    if not domain:
+        return None
+    page = request.headers.get("origin") or request.headers.get("referer") or ""
+    host = (urlsplit(page).hostname or "").lower()
+    bare = domain.lstrip(".")
+    return domain if host and (host == bare or host.endswith(f".{bare}")) else None
+
+
+def _set_session_cookie(response: Response, token: str, request: Request) -> None:
     settings = get_settings()
+    domain = shared_cookie_domain(request)
+    if domain:  # drop an older host-only cookie, so the browser never holds two
+        response.delete_cookie(
+            settings.session_cookie_name,
+            path="/",
+            httponly=True,
+            secure=settings.secure_cookies,
+            samesite="lax",
+        )
     response.set_cookie(
         settings.session_cookie_name,
         token,
@@ -41,18 +67,22 @@ def _set_session_cookie(response: Response, token: str) -> None:
         secure=settings.secure_cookies,
         samesite="lax",
         path="/",
+        domain=domain,
     )
 
 
 def _clear_session_cookie(response: Response) -> None:
     settings = get_settings()
-    response.delete_cookie(
-        settings.session_cookie_name,
-        path="/",
-        httponly=True,
-        secure=settings.secure_cookies,
-        samesite="lax",
-    )
+    domains = [None, (settings.session_cookie_domain or "").strip() or None]
+    for domain in dict.fromkeys(domains):  # host-only and shared, whichever the browser has
+        response.delete_cookie(
+            settings.session_cookie_name,
+            path="/",
+            domain=domain,
+            httponly=True,
+            secure=settings.secure_cookies,
+            samesite="lax",
+        )
 
 
 async def _me(session: DbSession, current: CurrentUser) -> MeResponse:
@@ -77,7 +107,7 @@ async def login(
     screen: every other endpoint answers 403 `password_change_required` until then.
     """
     current, token = await auth_service.login(session, request, body.username, body.password)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return await _me(session, current)
 
 
@@ -93,8 +123,17 @@ async def logout(
 
 
 @router.get("/me", response_model=MeResponse, responses=ERRORS, summary="Current user")
-async def me(session: DbSession, current: SessionUserDep) -> MeResponse:
-    """Who is signed in, their rights per menu and the sidebar they should see."""
+async def me(
+    request: Request, response: Response, session: DbSession, current: SessionUserDep
+) -> MeResponse:
+    """Who is signed in, their rights per menu and the sidebar they should see.
+
+    Other TEG apps (calculators.tegconsultancy.com) call this to check the shared
+    sign-in. On TEG's domain it also moves an older host-only cookie to the shared one.
+    """
+    token = request.cookies.get(get_settings().session_cookie_name)
+    if token and shared_cookie_domain(request):
+        _set_session_cookie(response, token, request)
     return await _me(session, current)
 
 

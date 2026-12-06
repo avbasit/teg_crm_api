@@ -134,6 +134,34 @@ def create_app() -> FastAPI:
         response.headers.update(cors)
         return response
 
+    linked_paths = {f"{prefix}/auth/me", f"{prefix}/auth/logout"}
+
+    @app.middleware("http")
+    async def cors_for_linked_apps(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """Let TEG's other apps (calculators) check the shared sign-in and sign out.
+
+        Only listed origins (``LINKED_APP_ORIGINS``), only `/auth/me` and `/auth/logout`.
+        Everything else stays same-origin, so the CSRF guard above still holds.
+        """
+        origin = request.headers.get("origin")
+        if request.url.path not in linked_paths or origin not in config.linked_app_origins:
+            return await call_next(request)
+        cors = {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Max-Age": "86400",
+            "Vary": "Origin",
+        }
+        if request.method == "OPTIONS":
+            return Response(status_code=status.HTTP_204_NO_CONTENT, headers=cors)
+        response = await call_next(request)
+        response.headers.update(cors)
+        return response
+
     @app.exception_handler(DatabaseNotConfiguredError)
     async def database_not_configured(_: Request, exc: DatabaseNotConfiguredError) -> JSONResponse:
         return JSONResponse(

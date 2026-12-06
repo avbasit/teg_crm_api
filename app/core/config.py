@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     public_web_url: str = "https://crm.tegconsultancy.com"
     """The web app. OAuth callbacks go through it so the session cookie is present."""
 
+    # One sign-in for TEG's apps (CRM and calculators.tegconsultancy.com, same database).
+    session_cookie_domain: str | None = ".tegconsultancy.com"
+    """The session cookie is shared with every app on this domain, but only when the
+    browser is on it (tegcrm.vercel.app and localhost keep a host-only cookie).
+    Set to an empty value to never share it."""
+    linked_app_origins: list[str] = ["https://calculators.tegconsultancy.com"]
+    """Other TEG apps allowed to read who is signed in (`GET /auth/me`) and sign out
+    from the browser (CORS with credentials, on `/auth/me` and `/auth/logout` only)."""
+
     # Ad platform integrations (Phase 5). Secrets live only in Vercel / .env.
     meta_app_id: str | None = None
     meta_app_secret: str | None = None
