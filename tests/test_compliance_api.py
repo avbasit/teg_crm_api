@@ -334,3 +334,11 @@ async def test_super_admin_reopens_a_cycle_and_a_company(client, make_user):
     await sign_in(client, await make_user("head_of_sales"))
     refused = await client.post(f"/api/v1/business-entities/{company['id']}/reopen", json={})
     assert refused.status_code == 403
+
+
+async def test_super_admin_owner_without_manager_gets_one_popup(client, make_user):
+    await sign_in(client, await make_user("super_admin"))  # top of the tree: no Reports to
+    lead = await client_lead(client)
+    await add_company(client, lead, renewal_date=day(-2))
+    mine = [r for r in await reminders(client) if r["lead"]["id"] == lead["id"]]
+    assert [r["phase"] for r in mine] == ["overdue"]  # not also "escalated" to themselves

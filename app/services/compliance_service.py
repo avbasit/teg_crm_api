@@ -394,7 +394,11 @@ def _visible_to(current: CurrentUser) -> Any:
     if is_super_admin(current):
         return or_(
             and_(~escalated, or_(mine, Lead.owner_user_id.is_(None))),
-            and_(escalated, or_(to_me, ComplianceReminder.recipient_user_id.is_(None))),
+            # every Super Admin, except the owner (who already has the daily overdue pop-up)
+            and_(
+                escalated,
+                or_(to_me, and_(ComplianceReminder.recipient_user_id.is_(None), ~mine)),
+            ),
         )
     return or_(and_(~escalated, mine), and_(escalated, to_me))
 
