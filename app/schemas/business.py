@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.common import ApiModel
 from app.schemas.users import UserRef
@@ -61,6 +61,39 @@ class BusinessEntityCreate(BusinessEntityFields):
     registration_date: date
     ct_registered_by_teg: bool
     vat_registered_by_teg: bool
+
+
+class NewClient(BaseModel):
+    """A client who isn't in TEG CRM yet: a lead is created for them (owned by you)."""
+
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, max_length=100)
+    phone: str | None = Field(default=None, max_length=40)
+    email: str | None = Field(default=None, pattern=EMAIL_PATTERN, max_length=254)
+
+    _clean = field_validator("last_name", "phone", "email", mode="before")(_blank_to_none)
+
+    @model_validator(mode="after")
+    def _reachable(self) -> "NewClient":
+        if not self.phone and not self.email:
+            raise ValueError("Enter the client's phone number or email address.")
+        return self
+
+
+class CompanyWithClient(BusinessEntityCreate):
+    """`POST /business-entities`: a company for an existing lead or a new client.
+
+    The lead's programme becomes Business Formation if it isn't one already.
+    """
+
+    lead_id: uuid.UUID | None = None
+    new_client: NewClient | None = None
+
+    @model_validator(mode="after")
+    def _one_client(self) -> "CompanyWithClient":
+        if (self.lead_id is None) == (self.new_client is None):
+            raise ValueError("Choose an existing lead or enter a new client (one of the two).")
+        return self
 
 
 class BusinessEntityUpdate(BusinessEntityFields):

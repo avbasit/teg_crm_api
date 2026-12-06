@@ -11,7 +11,12 @@ from fastapi import APIRouter, Query, Request, Response, status
 
 from app.core.database import DbSession
 from app.dependencies import CurrentUserDep, RequirePermission
-from app.schemas.business import BusinessEntityCreate, BusinessEntityOut, BusinessEntityUpdate
+from app.schemas.business import (
+    BusinessEntityCreate,
+    BusinessEntityOut,
+    BusinessEntityUpdate,
+    CompanyWithClient,
+)
 from app.schemas.common import ErrorResponse, Page
 from app.services import business_service
 from app.services.business_service import ListFilters
@@ -50,6 +55,24 @@ async def add_company(
 ) -> BusinessEntityOut:
     """Add a company (the lead must be on a Business Formation programme)."""
     return await business_service.create(session, request, current, lead_id, body)
+
+
+@router.post(
+    "/business-entities",
+    response_model=BusinessEntityOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=ERRORS,
+    dependencies=[RequirePermission(MENU, "create")],
+)
+async def add_company_for_client(
+    body: CompanyWithClient, request: Request, current: CurrentUserDep, session: DbSession
+) -> BusinessEntityOut:
+    """Business Formation page › Add company: pick an existing lead or enter a new client.
+
+    A new client becomes a lead owned by you. The lead's programme becomes Business
+    Formation if it isn't one already (shown on its timeline).
+    """
+    return await business_service.create_with_client(session, request, current, body)
 
 
 @router.get(

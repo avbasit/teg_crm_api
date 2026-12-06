@@ -22,7 +22,7 @@ async def sign_in(client, user):
 
 async def uk_formation(client) -> dict:
     programs = (await client.get("/api/v1/settings/programs")).json()
-    return next(p for p in programs if p["name"] == "UK Business Formation")
+    return next(p for p in programs if p["name"] == "Business Formation")
 
 
 async def lead_for(client, **extra) -> dict:
@@ -69,11 +69,11 @@ async def test_programme_flag_and_lead_programme(client, make_user):
     set_ = await client.patch(f"/api/v1/leads/{lead['id']}", json={"program_id": uk["id"]})
     assert set_.status_code == 200, set_.text
     assert set_.json()["program"] == {
-        "id": uk["id"], "name": "UK Business Formation", "is_business_formation": True,
+        "id": uk["id"], "name": "Business Formation", "is_business_formation": True,
     }  # fmt: skip
     timeline = (await client.get(f"/api/v1/leads/{lead['id']}/activities")).json()
     edit = next(a for a in timeline if a["type"] == "edit")
-    assert edit["meta"]["changes"]["programme"] == [None, "UK Business Formation"]
+    assert edit["meta"]["changes"]["programme"] == [None, "Business Formation"]
 
     other = await client.post(
         "/api/v1/settings/programs",
@@ -151,3 +151,47 @@ async def test_agents_see_only_their_clients_companies(client, make_user):
     assert (await client.get(f"/api/v1/business-entities/{company_id}")).status_code == 404
     mine = (await client.get("/api/v1/business-entities")).json()
     assert company_id not in {c["id"] for c in mine["items"]}
+
+
+async def test_add_company_from_the_list_for_new_or_existing_clients(client, make_user):
+    await sign_in(client, await make_user("agent"))
+    formation = await uk_formation(client)
+    assert formation["code"] == "BUSINESS_FORMATION" and formation["country"] is None
+
+    tag = random.randint(1, 10**6)
+    new = await client.post(
+        "/api/v1/business-entities",
+        json={**COMPANY, "company_name": f"New Client Co {tag}",
+              "new_client": {"first_name": "Zara", "last_name": f"Test{tag}",
+                             "phone": f"+44771{random.randint(1_000_000, 9_999_999)}"}},
+    )  # fmt: skip
+    assert new.status_code == 201, new.text
+    company = new.json()
+    assert company["client_name"] == f"Zara Test{tag}" and company["phone"]
+    lead = (await client.get(f"/api/v1/leads/{company['lead']['id']}")).json()
+    assert lead["program"]["name"] == "Business Formation"
+
+    existing = await lead_for(client)  # no programme yet
+    added = await client.post(
+        "/api/v1/business-entities", json={**COMPANY, "lead_id": existing["id"]}
+    )
+    assert added.status_code == 201, added.text
+    switched = (await client.get(f"/api/v1/leads/{existing['id']}")).json()
+    assert switched["program"]["id"] == formation["id"]
+
+    both = await client.post(
+        "/api/v1/business-entities",
+        json={**COMPANY, "lead_id": existing["id"],
+              "new_client": {"first_name": "X", "phone": "+447700900111"}},
+    )  # fmt: skip
+    assert both.status_code == 422
+
+    ghost = f"Ghost{tag}"
+    bad = await client.post(
+        "/api/v1/business-entities",
+        json={**COMPANY, "renewal_date": "2026-01-01",
+              "new_client": {"first_name": ghost, "phone": "+447700900222"}},
+    )  # fmt: skip
+    assert bad.status_code == 422 and bad.json()["code"] == "renewal_before_registration"
+    found = (await client.get("/api/v1/leads", params={"search": ghost})).json()
+    assert found["total"] == 0  # nothing left behind

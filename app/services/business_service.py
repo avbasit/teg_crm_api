@@ -21,12 +21,14 @@ from app.core.errors import invalid, not_found
 from app.core.phone import normalise_phone
 from app.core.viewer_time import timezone_for
 from app.models.business import BusinessEntity, ComplianceEvent
+from app.models.configuration import Program
 from app.models.leads import Activity, Lead
 from app.repositories.audit_repository import add_audit_log, diff
 from app.schemas.business import (
     BusinessEntityCreate,
     BusinessEntityOut,
     BusinessEntityUpdate,
+    CompanyWithClient,
     CycleOut,
     LeadRef,
     NextDue,
@@ -381,3 +383,63 @@ async def list_all(
     items.sort(key=lambda i: (i.next_due is None, i.next_due.due_date if i.next_due else date.max,
                               i.company_name.lower()))  # fmt: skip
     return len(items), items[filters.offset : filters.offset + filters.limit]
+
+
+async def formation_programme(session: AsyncSession, current: CurrentUser) -> Program:
+    """The programme new Business Formation clients get ("Business Formation" if flagged)."""
+    programmes = list(
+        await session.scalars(
+            select(Program)
+            .where(
+                Program.organization_id == current.organization_id,
+                Program.is_business_formation.is_(True),
+                Program.is_active.is_(True),
+            )
+            .order_by(Program.name)
+        )
+    )
+    if not programmes:
+        raise invalid(
+            "no_formation_programme",
+            "Flag a programme as Business formation in Settings › Customizations first.",
+        )
+    return next((p for p in programmes if p.name == "Business Formation"), programmes[0])
+
+
+async def create_with_client(
+    session: AsyncSession, request: Request, current: CurrentUser, data: CompanyWithClient
+) -> BusinessEntityOut:
+    """Business Formation page › Add company: for an existing lead or a new client."""
+    from app.schemas.leads import LeadCreate, LeadUpdate  # noqa: PLC0415
+    from app.services import lead_service  # noqa: PLC0415
+
+    # Check the company before touching any lead, so a mistake leaves nothing behind.
+    renewal = data.renewal_date or add_months(data.registration_date, 12)
+    if renewal <= data.registration_date:
+        raise invalid("renewal_before_registration", "The renewal date must be after registration.")
+    if data.phone:
+        _phone(data.phone)
+    programme = await formation_programme(session, current)
+
+    if data.new_client is not None:
+        client = data.new_client
+        lead = await lead_service.create_lead(
+            session,
+            request,
+            current,
+            LeadCreate(first_name=client.first_name, last_name=client.last_name,
+                       phone=client.phone, email=client.email),
+        )  # fmt: skip
+        lead_id = lead.id
+    else:
+        assert data.lead_id is not None
+        lead_id = (await get_lead(session, current, data.lead_id)).id
+    lead = await get_lead(session, current, lead_id)
+    if lead.program is None or not lead.program.is_business_formation:
+        await lead_service.update_lead(
+            session, request, current, lead.id, LeadUpdate(program_id=programme.id)
+        )
+    company = BusinessEntityCreate.model_validate(
+        data.model_dump(exclude={"lead_id", "new_client"})
+    )
+    return await create(session, request, current, lead.id, company)

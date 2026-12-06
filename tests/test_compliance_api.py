@@ -34,7 +34,7 @@ async def client_lead(client) -> dict:
         )
     ).json()
     programs = (await client.get("/api/v1/settings/programs")).json()
-    uk = next(p for p in programs if p["name"] == "UK Business Formation")
+    uk = next(p for p in programs if p["name"] == "Business Formation")
     await client.patch(f"/api/v1/leads/{lead['id']}", json={"program_id": uk["id"]})
     return lead
 

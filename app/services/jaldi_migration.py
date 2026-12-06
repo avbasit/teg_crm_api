@@ -174,7 +174,7 @@ _PROGRAMS = (
     (re.compile(r"caribbean", re.I), "Caribbean Citizenship by Investment"),
     (re.compile(r"\bIFV\b", re.I), "UK Innovator Founder Visa"),
     (re.compile(r"UK Innovator", re.I), "UK Innovator"),
-    (re.compile(r"Business Formation", re.I), "UK Business Formation"),
+    (re.compile(r"Business Formation", re.I), "Business Formation"),
     (re.compile(r"latvia", re.I), "Latvia Golden Visa"),
     (re.compile(r"EB-?5", re.I), "USA EB-5 Investor"),
     (re.compile(r"\bD2\b|-D2-", re.I), "Portugal D2 Entrepreneur Visa"),
