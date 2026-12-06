@@ -200,3 +200,137 @@ async def test_daily_job_releases_due_phases_once(client, make_user):
         assert len(await reminders(client)) == 1
     finally:
         config.cron_secret = saved
+
+
+# --- Phase 3: overdue, escalation, Skip, Reopen --------------------------------------------
+
+
+async def as_of_yesterday(db_session_factory) -> None:
+    """Pretend today's overdue pop-ups were shown yesterday (so the daily run shows them again)."""
+    from sqlalchemy import text
+
+    async with db_session_factory() as session:
+        await session.execute(
+            text(
+                "UPDATE compliance_reminders SET released_at = released_at - interval '1 day' "
+                "WHERE phase IN ('overdue', 'escalated')"
+            )
+        )
+        await session.commit()
+
+
+async def run_job(client):
+    config = get_settings()
+    saved, config.cron_secret = config.cron_secret, CRON
+    try:
+        response = await client.get(
+            "/api/v1/jobs/compliance-reminders", headers={"Authorization": f"Bearer {CRON}"}
+        )
+        assert response.status_code == 200, response.text
+    finally:
+        config.cron_secret = saved
+
+
+async def test_overdue_escalates_to_the_manager_and_repeats_daily(
+    client, make_user, db_session_factory
+):
+    manager = await make_user("head_of_sales")
+    owner = await make_user("agent", reports_to=manager)
+    await sign_in(client, owner)
+    lead = await client_lead(client)
+    await add_company(client, lead, renewal_date=day(-3))  # entered late, already overdue
+
+    [mine] = await reminders(client)
+    assert mine["phase"] == "overdue" and mine["days_left"] == -3 and not mine["escalated"]
+    assert mine["can_skip"] is False  # owners can't skip
+    await client.post(f"/api/v1/me/reminders/{mine['id']}/acknowledge", json={})
+    assert await reminders(client) == []
+
+    await sign_in(client, manager)
+    [theirs] = await reminders(client)  # the owner closing theirs doesn't close the manager's
+    assert (
+        theirs["escalated"]
+        and theirs["can_skip"]
+        and theirs["lead"]["owner"]["id"] == str(owner.id)
+    )
+    bell = (await client.get("/api/v1/notifications")).json()["items"]
+    assert any(i["title"].startswith("Escalated: Licence renewal overdue") for i in bell)
+
+    await as_of_yesterday(db_session_factory)  # next morning
+    await run_job(client)
+    await sign_in(client, owner)
+    [again] = await reminders(client)
+    assert again["phase"] == "overdue"  # shows every day until done
+
+
+async def test_no_manager_escalates_to_super_admins(client, make_user):
+    admin = await make_user("super_admin")
+    owner = await make_user("agent")  # no Reports to
+    await sign_in(client, owner)
+    lead = await client_lead(client)
+    await add_company(client, lead, renewal_date=day(-1))
+    await sign_in(client, admin)
+    escalated = [r for r in await reminders(client) if r["lead"]["id"] == lead["id"]]
+    assert [r["phase"] for r in escalated] == ["escalated"]
+
+
+async def test_skip_needs_manager_and_reason_then_schedules_next(client, make_user):
+    manager = await make_user("head_of_sales")
+    owner = await make_user("agent", reports_to=manager)
+    await sign_in(client, owner)
+    lead = await client_lead(client)
+    company = await add_company(client, lead, renewal_date=day(-5))
+    cycle = company["open_cycles"][0]
+    refused = await client.post(
+        f"/api/v1/compliance-events/{cycle['id']}/skip", json={"reason": "not needed"}
+    )
+    assert refused.status_code == 403
+
+    await sign_in(client, manager)
+    no_reason = await client.post(
+        f"/api/v1/compliance-events/{cycle['id']}/skip", json={"reason": ""}
+    )
+    assert no_reason.status_code == 422
+    skipped = await client.post(
+        f"/api/v1/compliance-events/{cycle['id']}/skip",
+        json={"reason": "Client renewed with another agent"},
+    )
+    assert skipped.status_code == 200, skipped.text
+    body = skipped.json()
+    assert body["renewal_date"] == str(add_months(date.today() - timedelta(days=5), 12))
+    assert body["recent_cycles"][0]["status"] == "skipped"
+    assert body["recent_cycles"][0]["skip_reason"] == "Client renewed with another agent"
+    assert await reminders(client) == []
+    timeline = (await client.get(f"/api/v1/leads/{lead['id']}/activities")).json()
+    assert any(a["type"] == "compliance_skipped" for a in timeline)
+
+
+async def test_super_admin_reopens_a_cycle_and_a_company(client, make_user):
+    admin = await make_user("super_admin")
+    await sign_in(client, admin)
+    lead = await client_lead(client)
+    company = await add_company(client, lead, renewal_date=day(20))
+    cycle = company["open_cycles"][0]
+    done = (await client.post(f"/api/v1/compliance-events/{cycle['id']}/done", json={})).json()
+    assert done["renewal_date"] != day(20)
+
+    reopened = await client.post(f"/api/v1/compliance-events/{cycle['id']}/reopen", json={})
+    assert reopened.status_code == 200, reopened.text
+    body = reopened.json()
+    assert body["renewal_date"] == day(20)  # back to the reopened cycle's date
+    assert [c["id"] for c in body["open_cycles"]] == [cycle["id"]]
+    assert any(r["cycle_id"] == cycle["id"] for r in await reminders(client))
+
+    gone = await client.post(f"/api/v1/business-entities/{company['id']}/liquidate", json={})
+    assert gone.json()["status"] == "liquidated"
+    back = await client.post(f"/api/v1/business-entities/{company['id']}/reopen", json={})
+    assert back.status_code == 200, back.text
+    assert back.json()["status"] == "active" and back.json()["open_cycles"]
+    audit = (await client.get("/api/v1/audit-logs", params={"limit": 50})).json()["items"]
+    assert {"reopen", "liquidate"} <= {
+        a["action"] for a in audit if a["entity_type"] == "business_entity"
+    }
+
+    await sign_in(client, await make_user("head_of_sales"))
+    refused = await client.post(f"/api/v1/business-entities/{company['id']}/reopen", json={})
+    assert refused.status_code == 403

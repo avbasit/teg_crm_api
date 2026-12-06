@@ -17,7 +17,12 @@ VAT filing         1 month, 15 days                           due date + 3 month
 - A record entered late fires only its most recent missed phase, straight away.
 - Pop-ups go to the lead's current owner (Super Admin when the lead has no owner).
 - Mark done (Renewed / Filed) closes the cycle and opens the next; Liquidate ends all.
-- Escalation to managers, Skip and Reopen are phase 3.
+- Overdue (phase 3): from the day after the due date the item shows every day until it is
+  done, skipped or liquidated. The owner keeps getting it, and it escalates to the owner's
+  manager (Reports to), or to the Super Admins when the owner has no manager. Each person
+  has their own pop-up (phases ``overdue`` and ``escalated``).
+- Skip (manager, Super Admin; reason required) closes the cycle like Mark done. Reopen
+  (Super Admin) brings back a done or skipped cycle, or a liquidated company.
 """
 
 import uuid
@@ -57,6 +62,7 @@ PHASES: dict[str, list[tuple[str, int, int]]] = {
 PHASE_LABEL = {
     "4_months": "4 months before", "2_months": "2 months before", "1_month": "1 month before",
     "15_days": "15 days before", "7_days": "7 days before",
+    "overdue": "overdue", "escalated": "escalated",
 }  # fmt: skip
 RELEASE_HOUR = 8  # the daily job runs at 08:00 in the organisation's timezone (Dubai)
 
@@ -218,7 +224,7 @@ async def release_due(
             task = Task(
                 organization_id=org.id, lead_id=lead.id, assigned_to_user_id=recipient,
                 type=event.kind, due_at=_task_due(event.due_date, org),
-                notes=f"{LABEL[event.kind]}: {entity.company_name}, due {event.due_date:%d %b %Y}",
+                notes=f"{entity.company_name}, due {event.due_date:%d %b %Y}",
             )  # fmt: skip
             session.add(task)
             await session.flush()
@@ -239,6 +245,76 @@ async def after_change(
     today = org_today(org)
     await schedule(session, entity, today, kinds)
     await release_due(session, org, today, entity.id)
+    await escalate(session, org, today, entity.id)
+
+
+async def _daily(
+    session: AsyncSession, event: ComplianceEvent, phase: str, recipient: uuid.UUID | None,
+    org: Organization, today: date,
+) -> None:  # fmt: skip
+    """(Re)show an overdue pop-up today: one row per cycle and phase, released once a day."""
+    reminder = await session.scalar(
+        select(ComplianceReminder).where(
+            ComplianceReminder.event_id == event.id, ComplianceReminder.phase == phase
+        )
+    )
+    if reminder is None:
+        reminder = ComplianceReminder(
+            organization_id=event.organization_id, event_id=event.id, phase=phase, fire_on=today
+        )
+        session.add(reminder)
+    start_of_today = datetime.combine(today, time.min, tzinfo=_zone(org))
+    if reminder.released_at is None or reminder.released_at < start_of_today:
+        reminder.released_at, reminder.fire_on = now_utc(), today
+        reminder.acknowledged_at = reminder.snoozed_until = reminder.cancelled_at = None
+    reminder.recipient_user_id = recipient
+    reminder.task_id = event.task_id
+
+
+async def escalate(
+    session: AsyncSession, org: Organization, today: date, entity_id: uuid.UUID | None = None
+) -> int:
+    """Overdue cycles: daily pop-up for the owner, and for the manager or Super Admins."""
+    query = (
+        select(ComplianceEvent, BusinessEntity, Lead)
+        .join(BusinessEntity, BusinessEntity.id == ComplianceEvent.entity_id)
+        .join(Lead, Lead.id == BusinessEntity.lead_id)
+        .where(
+            ComplianceEvent.organization_id == org.id,
+            ComplianceEvent.status == "open",
+            ComplianceEvent.due_date < today,
+            BusinessEntity.status == "active",
+            BusinessEntity.deleted_at.is_(None),
+            Lead.deleted_at.is_(None),
+        )
+    )
+    if entity_id is not None:
+        query = query.where(BusinessEntity.id == entity_id)
+    rows = (await session.execute(query)).unique().all()
+    now = now_utc()
+    for event, _entity, lead in rows:
+        # The countdown pop-ups are replaced by the daily overdue one.
+        await session.execute(
+            update(ComplianceReminder)
+            .where(
+                ComplianceReminder.event_id == event.id,
+                ComplianceReminder.phase.not_in(("overdue", "escalated")),
+                ComplianceReminder.acknowledged_at.is_(None),
+            )
+            .values(acknowledged_at=now)
+        )
+        await _daily(session, event, "overdue", lead.owner_user_id, org, today)
+        if lead.owner_user_id is not None:  # (no owner: the Super Admins already get it)
+            owner = await session.get(User, lead.owner_user_id)
+            manager = owner.reports_to_user_id if owner else None
+            if manager is not None:
+                boss = await session.get(User, manager)
+                manager = manager if boss is not None and boss.status == "active" else None
+            # recipient None on an escalated pop-up = every Super Admin
+            await _daily(session, event, "escalated", manager, org, today)
+            event.escalated_at = event.escalated_at or now
+    await session.flush()
+    return len(rows)
 
 
 async def run_daily(session: AsyncSession) -> dict[str, int]:
@@ -262,7 +338,9 @@ async def run_daily(session: AsyncSession) -> dict[str, int]:
             for entity in entities:
                 await schedule(session, entity, today)
             released = await release_due(session, org, today)
-            run.status, run.items_processed = "succeeded", released
+            overdue = await escalate(session, org, today)
+            run.status, run.items_processed = "succeeded", released + overdue
+            run.meta = {"released": released, "overdue": overdue}
         except Exception as exc:  # recorded, then re-raised so the job shows as failed
             run.status, run.error = "failed", str(exc)[:500]
             run.finished_at = now_utc()
@@ -289,12 +367,36 @@ async def can_act(session: AsyncSession, current: CurrentUser, lead: Lead) -> bo
     return owner is not None and owner.reports_to_user_id == current.user.id
 
 
+def is_super_admin(current: CurrentUser) -> bool:
+    """Super Admin has the final say on every item (requirements, Rights)."""
+    return current.user.role.key == "super_admin"
+
+
+async def can_skip(session: AsyncSession, current: CurrentUser, lead: Lead) -> bool:
+    """Skip a cycle: the owner's manager (Reports to, read now) or a Super Admin."""
+    if is_super_admin(current):
+        return True
+    if lead.owner_user_id is None or lead.owner_user_id == current.user.id:
+        return False
+    owner = await session.get(User, lead.owner_user_id)
+    return owner is not None and owner.reports_to_user_id == current.user.id
+
+
 def _visible_to(current: CurrentUser) -> Any:
-    """Pop-ups: the lead's current owner; Super Admin for leads with no owner."""
+    """Who sees a pop-up.
+
+    The lead's current owner (Super Admin when it has none). Escalated pop-ups go to the
+    manager they were escalated to, or to every Super Admin when there's none.
+    """
     mine = Lead.owner_user_id == current.user.id
-    if current.user.role.key == "super_admin":
-        return or_(mine, Lead.owner_user_id.is_(None))
-    return mine
+    escalated = ComplianceReminder.phase == "escalated"
+    to_me = ComplianceReminder.recipient_user_id == current.user.id
+    if is_super_admin(current):
+        return or_(
+            and_(~escalated, or_(mine, Lead.owner_user_id.is_(None))),
+            and_(escalated, or_(to_me, ComplianceReminder.recipient_user_id.is_(None))),
+        )
+    return or_(and_(~escalated, mine), and_(escalated, to_me))
 
 
 # --- Pop-ups ------------------------------------------------------------------------------
@@ -392,20 +494,46 @@ def _timeline(
     )
 
 
-async def mark_done(
+async def _event(
     session: AsyncSession, current: CurrentUser, event_id: uuid.UUID
-) -> ComplianceEvent:
-    """Renewed / Filed: close this cycle and open the next (renewal/CT +1 year, VAT +3 months)."""
+) -> tuple[ComplianceEvent, BusinessEntity, Lead]:
     event = await session.get(ComplianceEvent, event_id, populate_existing=True)
     if event is None or event.organization_id != current.organization_id:
         raise not_found("Reminder")
     entity = event.entity
     lead = await get_lead(session, current, entity.lead_id)
+    return event, entity, lead
+
+
+async def mark_done(
+    session: AsyncSession, current: CurrentUser, event_id: uuid.UUID
+) -> ComplianceEvent:
+    """Renewed / Filed: close this cycle and open the next (renewal/CT +1 year, VAT +3 months)."""
+    event, entity, lead = await _event(session, current, event_id)
     if not await can_act(session, current, lead):
         raise forbidden("Only the lead owner, their manager or a Super Admin can mark this done.")
+    return await _finish(session, current, event, entity, lead, "done", None, None)
+
+
+async def skip(
+    session: AsyncSession, request: Request, current: CurrentUser, event_id: uuid.UUID, reason: str
+) -> ComplianceEvent:
+    """Skip this cycle (reason required): closes it as Skipped and schedules the next one."""
+    event, entity, lead = await _event(session, current, event_id)
+    if not await can_skip(session, current, lead):
+        raise forbidden("Only the owner's manager or a Super Admin can skip this.")
+    return await _finish(session, current, event, entity, lead, "skipped", reason, request)
+
+
+async def _finish(
+    session: AsyncSession, current: CurrentUser, event: ComplianceEvent, entity: BusinessEntity,
+    lead: Lead, status: str, reason: str | None, request: Request | None,
+) -> ComplianceEvent:  # fmt: skip
+    """Close the cycle (done or skipped) and open the next one."""
     if event.status != "open":
         raise invalid("not_open", "This one is already closed.")
-    await close_cycle(session, event, "done", current.user.id, outcome=OUTCOME[event.kind])
+    outcome = OUTCOME[event.kind] if status == "done" else None
+    await close_cycle(session, event, status, current.user.id, outcome=outcome, reason=reason)
     if event.kind == "renewal":
         entity.renewal_date = add_months(event.due_date, 12)
         next_due = entity.renewal_date
@@ -420,12 +548,116 @@ async def mark_done(
         await open_cycle(session, entity, event.kind, next_due, today)
         assert org is not None
         await release_due(session, org, today, entity.id)
-    _timeline(session, current, lead, "compliance_done", {
+        await escalate(session, org, today, entity.id)
+    meta = {
         "company": entity.company_name, "obligation": event.kind, "label": LABEL[event.kind],
         "outcome": event.outcome, "due_date": str(event.due_date), "next_due": str(next_due),
-    })  # fmt: skip
+    }  # fmt: skip
+    if status == "skipped":
+        meta["reason"] = reason
+        _timeline(session, current, lead, "compliance_skipped", meta)
+        _audit(session, request, current, entity, "skip", {
+            "obligation": [None, event.kind], "due_date": [None, str(event.due_date)],
+            "reason": [None, reason],
+        })  # fmt: skip
+    else:
+        _timeline(session, current, lead, "compliance_done", meta)
     await session.commit()
     return event
+
+
+def _audit(
+    session: AsyncSession, request: Request | None, current: CurrentUser,
+    entity: BusinessEntity, action: str, changes: dict[str, Any],
+) -> None:  # fmt: skip
+    add_audit_log(
+        session,
+        organization_id=current.organization_id,
+        actor_user_id=current.user.id,
+        entity_type="business_entity",
+        entity_id=entity.id,
+        action=action,
+        changes=changes,
+        request=request,
+    )
+
+
+async def reopen_cycle(
+    session: AsyncSession, request: Request, current: CurrentUser, event_id: uuid.UUID
+) -> ComplianceEvent:
+    """Super Admin: bring back a done or skipped renewal / filing (its next cycle is removed)."""
+    if not is_super_admin(current):
+        raise forbidden("Only a Super Admin can reopen.")
+    event, entity, lead = await _event(session, current, event_id)
+    if event.status not in ("done", "skipped"):
+        raise invalid("not_closed", "Only a done or skipped renewal or filing can be reopened.")
+    if entity.status != "active":
+        raise invalid("company_liquidated", "Reopen the company first.")
+    current_open = await _open_event(session, entity.id, event.kind)
+    if current_open is not None:
+        await close_cycle(session, current_open, "cancelled", current.user.id)
+    if event.kind == "renewal":
+        entity.renewal_date = event.due_date
+    elif event.kind == "ct_filing":
+        entity.ct_filing_date = event.due_date
+    before = event.status
+    event.status, event.outcome, event.skip_reason = "open", None, None
+    event.closed_at = event.closed_by_user_id = event.escalated_at = None
+    await session.flush()
+    org = await session.get(Organization, current.organization_id)
+    assert org is not None
+    today = org_today(org)
+    reminders = list(
+        await session.scalars(
+            select(ComplianceReminder).where(ComplianceReminder.event_id == event.id)
+        )
+    )
+    past = [r.fire_on for r in reminders if r.fire_on <= today and r.phase in dict.fromkeys(
+        name for name, _, _ in PHASES[event.kind])]  # fmt: skip
+    latest = max(past) if past else None
+    now = now_utc()
+    for reminder in reminders:
+        reminder.acknowledged_at = reminder.snoozed_until = reminder.released_at = None
+        countdown = reminder.phase not in ("overdue", "escalated")
+        keep = countdown and (reminder.fire_on > today or reminder.fire_on == latest)
+        reminder.cancelled_at = None if keep else now
+    if event.task_id:
+        task = await session.get(Task, event.task_id)
+        if task is not None:
+            task.completed_at = task.completed_by_user_id = None
+    await session.flush()
+    await release_due(session, org, today, entity.id)
+    await escalate(session, org, today, entity.id)
+    _timeline(session, current, lead, "compliance_reopened", {
+        "company": entity.company_name, "obligation": event.kind, "label": LABEL[event.kind],
+        "due_date": str(event.due_date), "was": before,
+    })  # fmt: skip
+    _audit(session, request, current, entity, "reopen",
+           {"obligation": [None, event.kind], "status": [before, "open"]})  # fmt: skip
+    await session.commit()
+    return event
+
+
+async def reopen_company(
+    session: AsyncSession, request: Request, current: CurrentUser, entity_id: uuid.UUID
+) -> BusinessEntity:
+    """Super Admin: undo a liquidation; reminders start again from the company's dates."""
+    if not is_super_admin(current):
+        raise forbidden("Only a Super Admin can reopen.")
+    entity = await session.get(BusinessEntity, entity_id, populate_existing=True)
+    if entity is None or entity.organization_id != current.organization_id or entity.deleted_at:
+        raise not_found("Company")
+    lead = await get_lead(session, current, entity.lead_id)
+    if entity.status != "liquidated":
+        raise invalid("not_liquidated", "This company isn't liquidated.")
+    entity.status, entity.liquidated_at, entity.liquidated_by_user_id = "active", None, None
+    await session.flush()
+    await after_change(session, entity)
+    _timeline(session, current, lead, "compliance_reopened",
+              {"company": entity.company_name, "was": "liquidated"})  # fmt: skip
+    _audit(session, request, current, entity, "reopen", {"status": ["liquidated", "active"]})
+    await session.commit()
+    return entity
 
 
 async def liquidate(
@@ -452,16 +684,7 @@ async def liquidate(
     ).unique():
         await close_cycle(session, event, "cancelled", current.user.id)
     _timeline(session, current, lead, "company_liquidated", {"company": entity.company_name})
-    add_audit_log(
-        session,
-        organization_id=current.organization_id,
-        actor_user_id=current.user.id,
-        entity_type="business_entity",
-        entity_id=entity.id,
-        action="liquidate",
-        changes={"status": ["active", "liquidated"]},
-        request=request,
-    )
+    _audit(session, request, current, entity, "liquidate", {"status": ["active", "liquidated"]})
     await session.commit()
     return entity
 
@@ -480,4 +703,26 @@ async def open_events(
     result: dict[uuid.UUID, list[ComplianceEvent]] = {}
     for event in rows.unique():
         result.setdefault(event.entity_id, []).append(event)
+    return result
+
+
+async def closed_events(
+    session: AsyncSession, entity_ids: list[uuid.UUID], per_company: int = 6
+) -> dict[uuid.UUID, list[ComplianceEvent]]:
+    """Recently done or skipped cycles per company (for history and Reopen)."""
+    if not entity_ids:
+        return {}
+    rows = await session.scalars(
+        select(ComplianceEvent)
+        .where(
+            ComplianceEvent.entity_id.in_(entity_ids),
+            ComplianceEvent.status.in_(("done", "skipped")),
+        )
+        .order_by(ComplianceEvent.closed_at.desc())
+    )
+    result: dict[uuid.UUID, list[ComplianceEvent]] = {}
+    for event in rows.unique():
+        bucket = result.setdefault(event.entity_id, [])
+        if len(bucket) < per_company:
+            bucket.append(event)
     return result

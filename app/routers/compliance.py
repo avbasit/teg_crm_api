@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request, Response, status
 
 from app.core.database import DbSession
 from app.dependencies import CurrentUserDep, RequirePermission
-from app.schemas.business import BusinessEntityOut, LeadRef, ReminderOut
+from app.schemas.business import BusinessEntityOut, LeadRef, ReminderOut, SkipIn
 from app.schemas.common import ErrorResponse
 from app.schemas.users import UserRef
 from app.services import business_service, compliance_service
@@ -26,10 +26,12 @@ async def my_reminders(current: CurrentUserDep, session: DbSession) -> list[Remi
     today = business_service.today_for(current)
     rows = await compliance_service.visible_reminders(session, current, pending_only=True)
     allowed: dict[uuid.UUID, bool] = {}
+    skippers: dict[uuid.UUID, bool] = {}
     out = []
     for row in rows:
         if row.lead.id not in allowed:
             allowed[row.lead.id] = await compliance_service.can_act(session, current, row.lead)
+            skippers[row.lead.id] = await compliance_service.can_skip(session, current, row.lead)
         out.append(
             ReminderOut(
                 id=row.reminder.id,
@@ -51,6 +53,8 @@ async def my_reminders(current: CurrentUserDep, session: DbSession) -> list[Remi
                 ),
                 done_label=compliance_service.DONE_LABEL[row.event.kind],
                 can_act=allowed[row.lead.id],
+                can_skip=skippers[row.lead.id],
+                escalated=row.reminder.phase == "escalated",
             )
         )
     return out
@@ -107,4 +111,46 @@ async def liquidate(
 ) -> BusinessEntityOut:
     """Mark the company liquidated: no renewal, CT or VAT reminder fires for it again."""
     await compliance_service.liquidate(session, request, current, entity_id)
+    return await business_service.one(session, current, entity_id)
+
+
+@router.post(
+    "/compliance-events/{cycle_id}/skip",
+    response_model=BusinessEntityOut,
+    responses=ERRORS,
+    dependencies=[VIEW],
+)
+async def skip(
+    cycle_id: uuid.UUID, body: SkipIn, request: Request, current: CurrentUserDep, session: DbSession
+) -> BusinessEntityOut:
+    """Skip this cycle (owner's manager or Super Admin; reason required). The next is scheduled."""
+    event = await compliance_service.skip(session, request, current, cycle_id, body.reason)
+    return await business_service.one(session, current, event.entity_id)
+
+
+@router.post(
+    "/compliance-events/{cycle_id}/reopen",
+    response_model=BusinessEntityOut,
+    responses=ERRORS,
+    dependencies=[VIEW],
+)
+async def reopen_cycle(
+    cycle_id: uuid.UUID, request: Request, current: CurrentUserDep, session: DbSession
+) -> BusinessEntityOut:
+    """Super Admin: reopen a done or skipped renewal / filing (its next cycle is removed)."""
+    event = await compliance_service.reopen_cycle(session, request, current, cycle_id)
+    return await business_service.one(session, current, event.entity_id)
+
+
+@router.post(
+    "/business-entities/{entity_id}/reopen",
+    response_model=BusinessEntityOut,
+    responses=ERRORS,
+    dependencies=[VIEW],
+)
+async def reopen_company(
+    entity_id: uuid.UUID, request: Request, current: CurrentUserDep, session: DbSession
+) -> BusinessEntityOut:
+    """Super Admin: undo a liquidation; reminders start again from the company's dates."""
+    await compliance_service.reopen_company(session, request, current, entity_id)
     return await business_service.one(session, current, entity_id)

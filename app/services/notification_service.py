@@ -175,8 +175,17 @@ async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[I
                 Item(
                     key=f"c:{row.reminder.id}",
                     kind="compliance",
-                    title=f"{compliance_service.LABEL[row.event.kind]} {when}",
-                    body=f"{row.entity.company_name} · {row.lead.full_name}",
+                    title=(
+                        f"Escalated: {compliance_service.LABEL[row.event.kind]} {when}"
+                        if row.reminder.phase == "escalated"
+                        else f"{compliance_service.LABEL[row.event.kind]} {when}"
+                    ),
+                    body=f"{row.entity.company_name} · {row.lead.full_name}"
+                    + (
+                        f" · owner {row.lead.owner.full_name}"
+                        if row.reminder.phase == "escalated" and row.lead.owner
+                        else ""
+                    ),  # fmt: skip
                     at=row.reminder.released_at or now,
                     lead_id=row.lead.id,
                 )

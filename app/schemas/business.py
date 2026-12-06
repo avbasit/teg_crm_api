@@ -125,6 +125,24 @@ class CycleOut(BaseModel):
     days_left: int = Field(description="Negative when overdue.")
 
 
+class ClosedCycleOut(BaseModel):
+    """A renewal / filing already marked done or skipped (Super Admin can reopen it)."""
+
+    id: uuid.UUID
+    obligation: Obligation
+    due_date: date
+    status: Literal["done", "skipped"]
+    outcome: Literal["renewed", "filed"] | None
+    skip_reason: str | None
+    closed_at: datetime | None
+
+
+class SkipIn(BaseModel):
+    """`POST /compliance-events/{id}/skip`."""
+
+    reason: str = Field(min_length=3, max_length=500)
+
+
 class BusinessEntityOut(ApiModel):
     """A company record, with the next renewal, CT and VAT dates."""
 
@@ -152,6 +170,9 @@ class BusinessEntityOut(ApiModel):
         default=None,
         description="You may mark done or liquidate (lead owner, manager, Super Admin).",
     )
+    can_skip: bool | None = Field(default=None, description="Owner's manager or Super Admin.")
+    can_reopen: bool | None = Field(default=None, description="Super Admin.")
+    recent_cycles: list[ClosedCycleOut] = Field(default_factory=list)
     status: Literal["active", "liquidated"]
     liquidated_at: datetime | None
     remarks: str | None
@@ -175,3 +196,7 @@ class ReminderOut(BaseModel):
     lead: LeadRef
     done_label: str = Field(description="Renewed (renewal) or Filed (CT, VAT).")
     can_act: bool
+    can_skip: bool = False
+    escalated: bool = Field(
+        default=False, description="Overdue and escalated to you (the owner hasn't marked it done)."
+    )

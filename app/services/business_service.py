@@ -28,6 +28,7 @@ from app.schemas.business import (
     BusinessEntityCreate,
     BusinessEntityOut,
     BusinessEntityUpdate,
+    ClosedCycleOut,
     CompanyWithClient,
     CycleOut,
     LeadRef,
@@ -78,6 +79,10 @@ def to_out(
     today: date,
     cycles: list[ComplianceEvent] | None = None,
     can_act: bool | None = None,
+    *,
+    can_skip: bool | None = None,
+    can_reopen: bool | None = None,
+    closed: list[ComplianceEvent] | None = None,
 ) -> BusinessEntityOut:
     """API view of a company record (open cycles drive the next due date when known)."""
     next_vat, next_due = _next(entity, today)
@@ -120,6 +125,20 @@ def to_out(
         next_due=next_due,
         open_cycles=open_cycles,
         can_act=can_act,
+        can_skip=can_skip,
+        can_reopen=can_reopen,
+        recent_cycles=[
+            ClosedCycleOut(
+                id=c.id,
+                obligation=c.kind,
+                due_date=c.due_date,  # type: ignore[arg-type]
+                status=c.status,
+                outcome=c.outcome,  # type: ignore[arg-type]
+                skip_reason=c.skip_reason,
+                closed_at=c.closed_at,
+            )
+            for c in closed or []
+        ],  # fmt: skip
         status=entity.status,  # type: ignore[arg-type]
         liquidated_at=entity.liquidated_at,
         remarks=entity.remarks,
@@ -204,7 +223,14 @@ async def list_for_lead(
     cycles = await compliance_service.open_events(session, [e.id for e in entities])
     lead = await get_lead(session, current, lead_id)
     allowed = await compliance_service.can_act(session, current, lead)
-    return [to_out(e, today, cycles.get(e.id, []), allowed) for e in entities]
+    skipper = await compliance_service.can_skip(session, current, lead)
+    closed = await compliance_service.closed_events(session, [e.id for e in entities])
+    reopen = compliance_service.is_super_admin(current)
+    return [
+        to_out(e, today, cycles.get(e.id, []), allowed, can_skip=skipper, can_reopen=reopen,
+               closed=closed.get(e.id, []))
+        for e in entities
+    ]  # fmt: skip
 
 
 async def create(
@@ -301,7 +327,12 @@ async def one(
     entity = await _entity(session, current, entity_id)
     cycles = await compliance_service.open_events(session, [entity.id])
     allowed = await compliance_service.can_act(session, current, entity.lead)
-    return to_out(entity, today_for(current), cycles.get(entity.id, []), allowed)
+    skipper = await compliance_service.can_skip(session, current, entity.lead)
+    closed = await compliance_service.closed_events(session, [entity.id])
+    return to_out(
+        entity, today_for(current), cycles.get(entity.id, []), allowed, can_skip=skipper,
+        can_reopen=compliance_service.is_super_admin(current), closed=closed.get(entity.id, []),
+    )  # fmt: skip
 
 
 async def delete(

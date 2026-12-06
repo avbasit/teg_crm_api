@@ -185,7 +185,12 @@ async def test_reassign_keeps_full_history_and_moves_open_tasks(client, make_use
     assert any(
         a["type"] == "call" and a["notes"] == "keen on D2" for a in timeline
     )  # nothing hidden
-    tasks = (await client.get("/api/v1/tasks", params={"view": "today"})).json()["items"]
+    # Due in 3 hours: "today" or, late in the Dubai evening, "upcoming".
+    tasks = [
+        t
+        for view in ("today", "upcoming")
+        for t in (await client.get("/api/v1/tasks", params={"view": view})).json()["items"]
+    ]
     assert [t["lead"]["id"] for t in tasks] == [lead["id"]]  # open task followed the lead
 
 
