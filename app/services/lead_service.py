@@ -774,6 +774,22 @@ async def update_task(
     task = await _get_task(session, current, task_id)
     changes = data.model_dump(exclude_unset=True)
     now = now_utc()
+    if task.type in ("renewal", "ct_filing", "vat_filing") and "completed" in changes:
+        # Business Formation: done here = Renewed / Filed on the company (opens the next cycle).
+        from app.models.business import ComplianceEvent  # noqa: PLC0415 - avoids an import cycle
+        from app.services import compliance_service  # noqa: PLC0415
+
+        if not changes["completed"]:
+            raise invalid("cannot_reopen", "Reopen renewals and filings from the company record.")
+        if task.completed_at is None:
+            event = await session.scalar(
+                select(ComplianceEvent).where(
+                    ComplianceEvent.task_id == task.id, ComplianceEvent.status == "open"
+                )
+            )
+            if event is not None:
+                await compliance_service.mark_done(session, current, event.id)
+                return await _get_task(session, current, task.id)
     if "completed" in changes:
         if changes["completed"] and task.completed_at is None:
             task.completed_at = now

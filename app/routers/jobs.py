@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.database import DbSession
 from app.core.errors import AppError
 from app.integrations.meta import MetaError
-from app.services import meta_service
+from app.services import compliance_service, meta_service
 
 router = APIRouter(prefix="/jobs", tags=["jobs"], include_in_schema=False)
 log = logging.getLogger(__name__)
@@ -30,12 +30,17 @@ def _check(authorization: str | None) -> None:
 
 @router.get("/{job}")
 async def run_job(
-    job: Literal["leads", "spend"],
+    job: Literal["leads", "spend", "compliance-reminders"],
     session: DbSession,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, object]:
-    """``leads``: catch missed leads (every 15 min). ``spend``: sync ad spend (daily)."""
+    """``leads``: catch missed leads (every 15 min). ``spend``: sync ad spend (daily).
+
+    ``compliance-reminders``: Business Formation renewal / CT / VAT reminders (08:00 Dubai).
+    """
     _check(authorization)
+    if job == "compliance-reminders":
+        return {"job": job, "results": await compliance_service.run_daily(session)}
     results: dict[str, object] = {}
     for integration in await meta_service.connected_integrations(session):
         key = f"meta:{integration.organization_id}"

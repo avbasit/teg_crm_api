@@ -84,8 +84,7 @@ async def get_company(
     entity_id: uuid.UUID, current: CurrentUserDep, session: DbSession
 ) -> BusinessEntityOut:
     """One company record."""
-    entity = await business_service._entity(session, current, entity_id)  # noqa: SLF001
-    return business_service.to_out(entity, business_service.today_for(current))
+    return await business_service.one(session, current, entity_id)
 
 
 @router.patch(

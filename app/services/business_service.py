@@ -20,17 +20,19 @@ from app.core.dates import add_months, next_quarterly
 from app.core.errors import invalid, not_found
 from app.core.phone import normalise_phone
 from app.core.viewer_time import timezone_for
-from app.models.business import BusinessEntity
+from app.models.business import BusinessEntity, ComplianceEvent
 from app.models.leads import Activity, Lead
 from app.repositories.audit_repository import add_audit_log, diff
 from app.schemas.business import (
     BusinessEntityCreate,
     BusinessEntityOut,
     BusinessEntityUpdate,
+    CycleOut,
     LeadRef,
     NextDue,
 )
 from app.schemas.users import UserRef
+from app.services import compliance_service
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 from app.services.lead_service import get_lead, lead_scope, scoped
@@ -69,9 +71,26 @@ def _next(entity: BusinessEntity, today: date) -> tuple[date | None, NextDue | N
     return next_vat, NextDue(obligation=obligation, due_date=day, days_left=(day - today).days)
 
 
-def to_out(entity: BusinessEntity, today: date) -> BusinessEntityOut:
-    """API view of a company record."""
+def to_out(
+    entity: BusinessEntity,
+    today: date,
+    cycles: list[ComplianceEvent] | None = None,
+    can_act: bool | None = None,
+) -> BusinessEntityOut:
+    """API view of a company record (open cycles drive the next due date when known)."""
     next_vat, next_due = _next(entity, today)
+    open_cycles = [
+        CycleOut(id=c.id, obligation=c.kind, due_date=c.due_date,  # type: ignore[arg-type]
+                 days_left=(c.due_date - today).days)
+        for c in cycles or []
+    ]  # fmt: skip
+    if open_cycles and entity.status == "active":
+        first = min(open_cycles, key=lambda c: c.due_date)
+        next_due = NextDue(
+            obligation=first.obligation, due_date=first.due_date, days_left=first.days_left
+        )
+        vat = next((c for c in open_cycles if c.obligation == "vat_filing"), None)
+        next_vat = vat.due_date if vat else next_vat
     lead = entity.lead
     return BusinessEntityOut(
         id=entity.id,
@@ -97,6 +116,8 @@ def to_out(entity: BusinessEntity, today: date) -> BusinessEntityOut:
         vat_first_filing_date=entity.vat_first_filing_date,
         next_vat_date=next_vat,
         next_due=next_due,
+        open_cycles=open_cycles,
+        can_act=can_act,
         status=entity.status,  # type: ignore[arg-type]
         liquidated_at=entity.liquidated_at,
         remarks=entity.remarks,
@@ -177,7 +198,11 @@ async def list_for_lead(
         .order_by(BusinessEntity.registration_date.desc(), BusinessEntity.created_at.desc())
     )
     today = today_for(current)
-    return [to_out(entity, today) for entity in rows.unique()]
+    entities = list(rows.unique())
+    cycles = await compliance_service.open_events(session, [e.id for e in entities])
+    lead = await get_lead(session, current, lead_id)
+    allowed = await compliance_service.can_act(session, current, lead)
+    return [to_out(e, today, cycles.get(e.id, []), allowed) for e in entities]
 
 
 async def create(
@@ -225,8 +250,9 @@ async def create(
     _audit(session, request, current, entity, "create",
            diff({}, {f: getattr(entity, f) for f in _AUDITED}))  # fmt: skip
     _timeline(session, current, lead, [None, entity.company_name])
+    await compliance_service.after_change(session, entity)
     await session.commit()
-    return to_out(await _entity(session, current, entity.id), today_for(current))
+    return await one(session, current, entity.id)
 
 
 async def update(
@@ -255,8 +281,25 @@ async def update(
     changes = diff(before, {f: getattr(entity, f) for f in _AUDITED})
     if changes:
         _audit(session, request, current, entity, "update", changes)
+        kinds = tuple(
+            kind for kind, field in (("renewal", "renewal_date"), ("ct_filing", "ct_filing_date"),
+                                     ("vat_filing", "vat_first_filing_date"))
+            if field in changes
+        )  # fmt: skip
+        if kinds:  # a changed date reschedules that obligation's reminders
+            await compliance_service.after_change(session, entity, kinds)
         await session.commit()
-    return to_out(await _entity(session, current, entity.id), today_for(current))
+    return await one(session, current, entity.id)
+
+
+async def one(
+    session: AsyncSession, current: CurrentUser, entity_id: uuid.UUID
+) -> BusinessEntityOut:
+    """One company with its open cycles and whether you may act on them."""
+    entity = await _entity(session, current, entity_id)
+    cycles = await compliance_service.open_events(session, [entity.id])
+    allowed = await compliance_service.can_act(session, current, entity.lead)
+    return to_out(entity, today_for(current), cycles.get(entity.id, []), allowed)
 
 
 async def delete(
@@ -265,6 +308,9 @@ async def delete(
     """Remove a company entered by mistake (kept for the audit log)."""
     entity = await _entity(session, current, entity_id)
     entity.deleted_at = now_utc()
+    for cycles in (await compliance_service.open_events(session, [entity.id])).values():
+        for cycle in cycles:
+            await compliance_service.close_cycle(session, cycle, "cancelled", current.user.id)
     _audit(
         session, request, current, entity, "delete", {"company_name": [entity.company_name, None]}
     )
@@ -314,7 +360,9 @@ async def list_all(
             )
         )
     today = today_for(current)
-    items = [to_out(e, today) for e in (await session.scalars(query)).unique()]
+    entities = list((await session.scalars(query)).unique())
+    cycles = await compliance_service.open_events(session, [e.id for e in entities])
+    items = [to_out(e, today, cycles.get(e.id, [])) for e in entities]
     if filters.due or filters.obligation:
         kept = []
         for item in items:

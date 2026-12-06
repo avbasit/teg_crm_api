@@ -83,6 +83,15 @@ class NextDue(BaseModel):
     days_left: int = Field(description="Negative when overdue.")
 
 
+class CycleOut(BaseModel):
+    """An open renewal / CT / VAT cycle (Mark done moves it to the next one)."""
+
+    id: uuid.UUID
+    obligation: Obligation
+    due_date: date
+    days_left: int = Field(description="Negative when overdue.")
+
+
 class BusinessEntityOut(ApiModel):
     """A company record, with the next renewal, CT and VAT dates."""
 
@@ -105,8 +114,31 @@ class BusinessEntityOut(ApiModel):
     vat_first_filing_date: date | None
     next_vat_date: date | None = Field(description="Next quarterly VAT due date from today.")
     next_due: NextDue | None
+    open_cycles: list[CycleOut] = Field(default_factory=list)
+    can_act: bool | None = Field(
+        default=None,
+        description="You may mark done or liquidate (lead owner, manager, Super Admin).",
+    )
     status: Literal["active", "liquidated"]
     liquidated_at: datetime | None
     remarks: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class ReminderOut(BaseModel):
+    """A renewal / CT / VAT pop-up for the signed-in user (oldest due first)."""
+
+    id: uuid.UUID
+    cycle_id: uuid.UUID
+    obligation: Obligation
+    phase: str = Field(description="e.g. 2_months, 15_days")
+    phase_label: str
+    due_date: date
+    days_left: int = Field(description="Negative when overdue.")
+    company_id: uuid.UUID
+    company_name: str
+    jurisdiction_name: str
+    lead: LeadRef
+    done_label: str = Field(description="Renewed (renewal) or Filed (CT, VAT).")
+    can_act: bool

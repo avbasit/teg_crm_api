@@ -6,7 +6,9 @@ else has to change when leads arrive:
 - **assigned:** a lead assigned to you (round-robin, by a manager, or in bulk);
 - **duplicate:** a repeat enquiry routed back to you because the person was yours;
 - **task:** one of your open tasks has reached its due time (due now, or overdue);
-- **unassigned:** for people who can see the Unassigned list, a lead waiting there.
+- **unassigned:** for people who can see the Unassigned list, a lead waiting there;
+- **compliance:** a Business Formation renewal / CT / VAT reminder released for you
+  (renewal, CT and VAT tasks don't also raise a "task due" item).
 
 Only the last 7 days count, so imported Jaldi history doesn't flood anyone. Each user's
 read state is ``users.notification_state`` = ``{"read_at": iso, "read": [keys]}``:
@@ -25,7 +27,7 @@ from app.models.leads import Campaign, Lead, LeadAssignment, Task
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 
-Kind = Literal["assigned", "duplicate", "task", "unassigned"]
+Kind = Literal["assigned", "duplicate", "task", "unassigned", "compliance"]
 WINDOW = timedelta(days=7)
 LIMIT = 30
 MAX_READ_KEYS = 300
@@ -113,6 +115,7 @@ async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[I
         .where(
             Task.assigned_to_user_id == user_id,
             Task.completed_at.is_(None),
+            Task.type.not_in(("renewal", "ct_filing", "vat_filing")),  # shown as compliance
             Task.due_at >= since,
             Task.due_at <= now,
             Lead.deleted_at.is_(None),
@@ -156,6 +159,26 @@ async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[I
                     body=_lead_line(name, campaign),
                     at=at,
                     lead_id=lead_id,
+                )
+            )
+
+    if current.can("business_formation", "view"):
+        from app.services import compliance_service  # noqa: PLC0415 - avoids an import cycle
+
+        today = now.date()
+        for row in await compliance_service.visible_reminders(
+            session, current, pending_only=False, since=since
+        ):
+            days = (row.event.due_date - today).days
+            when = "overdue" if days < 0 else "due today" if days == 0 else f"due in {days} days"
+            items.append(
+                Item(
+                    key=f"c:{row.reminder.id}",
+                    kind="compliance",
+                    title=f"{compliance_service.LABEL[row.event.kind]} {when}",
+                    body=f"{row.entity.company_name} · {row.lead.full_name}",
+                    at=row.reminder.released_at or now,
+                    lead_id=row.lead.id,
                 )
             )
 

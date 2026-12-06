@@ -52,3 +52,58 @@ class BusinessEntity(UuidPrimaryKeyMixin, TimestampMixin, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     lead: Mapped[Lead] = relationship(lazy="joined")
+
+
+class ComplianceEvent(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """One renewal / CT filing / VAT filing cycle of a company (open until done or closed)."""
+
+    __tablename__ = "compliance_events"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id")
+    )
+    entity_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("business_entities.id", ondelete="CASCADE")
+    )
+    kind: Mapped[str] = mapped_column(Text)
+    due_date: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(Text, default="open")
+    outcome: Mapped[str | None] = mapped_column(Text)
+    skip_reason: Mapped[str | None] = mapped_column(Text)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id")
+    )
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+
+    entity: Mapped[BusinessEntity] = relationship(lazy="joined")
+
+
+class ComplianceReminder(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """One pop-up phase of a cycle (e.g. 2 months before), released on ``fire_on``."""
+
+    __tablename__ = "compliance_reminders"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id")
+    )
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("compliance_events.id", ondelete="CASCADE")
+    )
+    phase: Mapped[str] = mapped_column(Text)
+    fire_on: Mapped[date] = mapped_column(Date)
+    recipient_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id")
+    )
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+
+    event: Mapped[ComplianceEvent] = relationship(lazy="joined")

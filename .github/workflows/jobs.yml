@@ -8,12 +8,13 @@ on:
   schedule:
     - cron: "*/15 * * * *" # catch any lead a platform webhook missed
     - cron: "30 0 * * *" # 04:30 Gulf time: sync yesterday's and today's ad spend
+    - cron: "0 4 * * *" # 08:00 Gulf time: Business Formation renewal / CT / VAT reminders
   workflow_dispatch:
     inputs:
       job:
         description: "Job to run now"
         type: choice
-        options: [leads, spend]
+        options: [leads, spend, compliance-reminders]
         default: leads
 
 jobs:
@@ -24,7 +25,7 @@ jobs:
       - name: Call the API
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-          JOB: ${{ github.event.inputs.job || (github.event.schedule == '30 0 * * *' && 'spend' || 'leads') }}
+          JOB: ${{ github.event.inputs.job || (github.event.schedule == '30 0 * * *' && 'spend') || (github.event.schedule == '0 4 * * *' && 'compliance-reminders') || 'leads' }}
         run: |
           if [ -z "$CRON_SECRET" ]; then
             echo "CRON_SECRET is not set yet; skipping."

@@ -34,9 +34,13 @@ LEAD_SOURCES = (
 ACTIVITY_TYPES = (
     "lead_added", "assigned", "call", "whatsapp", "text", "email", "meeting", "comment",
     "status_change", "label_change", "edit", "task_created", "task_completed",
-    "duplicate_detected", "imported",
+    "duplicate_detected", "imported", "compliance_done", "compliance_skipped",
+    "company_liquidated", "compliance_reopened",
 )  # fmt: skip
-TASK_TYPES = ("call_back", "send_email", "send_whatsapp", "send_text", "meeting")
+TASK_TYPES = (
+    "call_back", "send_email", "send_whatsapp", "send_text", "meeting",
+    "renewal", "ct_filing", "vat_filing",  # Business Formation (created by reminders only)
+)  # fmt: skip
 
 LeadSourceType = ENUM(*LEAD_SOURCES, name="lead_source", create_type=False)
 ActivityTypeType = ENUM(*ACTIVITY_TYPES, name="activity_type", create_type=False)
