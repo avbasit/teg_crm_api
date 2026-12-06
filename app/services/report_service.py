@@ -4,7 +4,7 @@ Definitions (shown on the dashboards too):
 - Pipeline figures follow the **leads created in the period** (a cohort), and their
   status *now*: qualified = status marked MQL, won = status marked won.
 - Productivity figures are **activities logged in the period** by the people in view.
-- Days and hours are in the organisation's timezone (Gulf time).
+- Days and hours are in the viewer's own timezone (the organisation's for jobs).
 - Every figure is limited to the caller's data scope on that dashboard.
 
 All figures are direct aggregate queries (no cached copies), so they always match
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.types import Date
 
 from app.core.csv_export import to_csv
+from app.core.viewer_time import timezone_for
 from app.models.configuration import LeadStatus, Market, Program
 from app.models.identity import Team, TeamMember, User
 from app.models.leads import Activity, Campaign, Lead, Task
@@ -199,7 +200,7 @@ async def _users(session: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, 
 async def pipeline(session: AsyncSession, current: CurrentUser, f: ReportFilters) -> PipelineReport:
     """Overview dashboard: what happened to the leads created in the period."""
     org = await _org(session, current)
-    w = _window(f, org.timezone or "Asia/Dubai")
+    w = _window(f, timezone_for(org))
     owners = await visible_user_ids(session, current, PIPELINE)
     base = _lead_base(current, owners, f)
     in_period = [Lead.created_at >= w.start, Lead.created_at < w.end]
@@ -399,7 +400,7 @@ async def productivity(
 ) -> ProductivityReport:
     """Productivity dashboard: calls, meetings, messages, first contacts and tasks."""
     org = await _org(session, current)
-    w = _window(f, org.timezone or "Asia/Dubai")
+    w = _window(f, timezone_for(org))
     owners = await visible_user_ids(session, current, PRODUCTIVITY)
     people_scope = _people_filter(Activity.user_id, owners, f)
     lead_scope = _campaign_filter(f)

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.viewer_time import timezone_for
 from app.models.configuration import LeadStatus
 from app.models.leads import Activity, Lead, Task
 from app.models.organization import Organization
@@ -31,7 +32,7 @@ def day_bounds(timezone: str, now: datetime) -> tuple[datetime, datetime]:
 async def summary(session: AsyncSession, current: CurrentUser) -> DashboardSummary:
     """Cards, the next follow-ups and the latest activity for the Overview."""
     org = await session.get(Organization, current.organization_id)
-    timezone = org.timezone if org else "Asia/Dubai"
+    timezone = timezone_for(org)
     now = now_utc()
     start, end = day_bounds(timezone, now)
     owners = await visible_user_ids(session, current, MENU)

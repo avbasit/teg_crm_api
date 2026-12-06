@@ -14,6 +14,7 @@ from fastapi.responses import Response
 
 from app.core.database import DbSession
 from app.core.errors import forbidden, invalid
+from app.core.viewer_time import timezone_for
 from app.dependencies import CurrentUserDep, RequirePermission
 from app.models.organization import Organization
 from app.schemas.common import ErrorResponse
@@ -46,7 +47,7 @@ async def report_filters(
 ) -> ReportFilters:
     """Dashboard filters; without dates, the last 30 days up to today (organisation time)."""
     org = await session.get(Organization, current.organization_id)
-    today = now_utc().astimezone(ZoneInfo(org.timezone if org else "Asia/Dubai")).date()
+    today = now_utc().astimezone(ZoneInfo(timezone_for(org))).date()
     end = date_to or today
     start = date_from or end - timedelta(days=DEFAULT_DAYS - 1)
     filters = ReportFilters(

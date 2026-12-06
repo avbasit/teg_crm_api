@@ -10,6 +10,8 @@ from app import __version__
 from app.core.config import get_settings
 from app.core.database import DatabaseNotConfiguredError
 from app.core.errors import register_error_handlers
+from app.core.viewer_time import HEADER as VIEWER_TZ_HEADER
+from app.core.viewer_time import set_viewer_timezone
 from app.routers import (
     audit_logs,
     auth,
@@ -79,6 +81,14 @@ def create_app() -> FastAPI:
         app.include_router(module.router, prefix=prefix)
     register_error_handlers(app)
     intake_path = f"{prefix}/intake/"
+
+    @app.middleware("http")
+    async def viewer_timezone(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """Days and hours follow the user's computer (``X-Timezone`` from the web app)."""
+        set_viewer_timezone(request.headers.get(VIEWER_TZ_HEADER))
+        return await call_next(request)
 
     @app.middleware("http")
     async def require_json_for_writes(

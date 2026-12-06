@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 
 from app.core.database import DbSession
+from app.core.viewer_time import timezone_for
 from app.dependencies import CurrentUserDep, RequirePermission
 from app.models.leads import Lead, Task
 from app.models.organization import Organization
@@ -32,7 +33,7 @@ async def list_tasks(
     """Tasks by when they're due (in the organisation's timezone). `mine=false` shows your scope."""
     org = await session.get(Organization, current.organization_id)
     now = lead_service.now_utc()
-    _, end_of_today = day_bounds(org.timezone if org else "Asia/Dubai", now)
+    _, end_of_today = day_bounds(timezone_for(org), now)
 
     query = (
         select(Task)

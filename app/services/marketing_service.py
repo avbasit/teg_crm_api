@@ -18,6 +18,7 @@ from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_export import to_csv
+from app.core.viewer_time import timezone_for
 from app.models.ads import Ad, AdCampaign, AdInsightDaily, AdSet, Integration
 from app.models.configuration import LeadStatus
 from app.models.leads import Campaign, Lead
@@ -65,7 +66,7 @@ async def marketing(
 ) -> MarketingReport:
     """Spend, cost per lead, cost per MQL and ROAS, with the ad drill-down."""
     org = await _org(session, current)
-    w = _window(f, org.timezone or "Asia/Dubai")
+    w = _window(f, timezone_for(org))
     deal_currency = ((org.settings or {}).get("deal_value") or {}).get(
         "currency"
     ) or org.default_currency

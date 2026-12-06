@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import conflict, forbidden, invalid, not_found
+from app.core.viewer_time import timezone_for
 from app.models.identity import User
 from app.models.intake import Import, ImportRow
 from app.models.organization import Organization
@@ -198,7 +199,7 @@ async def add_rows(
     ingestor = await Ingestor.create(
         session, org, campaign, channel="import", actor_id=current.user.id, assignment=assignment
     )
-    tz = ZoneInfo(org.timezone or "Asia/Dubai")
+    tz = ZoneInfo(timezone_for(org))  # dates without a zone: the importer's own time
     seen = set(
         await session.scalars(
             select(ImportRow.row_number).where(

@@ -10,6 +10,7 @@ Decisions (19 Nov 2026), enforced here:
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from sqlalchemy import Select, and_, delete, func, or_, select, update
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.csv_export import to_csv
 from app.core.errors import conflict, forbidden, invalid, not_found
 from app.core.phone import normalise_phone
+from app.core.viewer_time import timezone_for
 from app.models.configuration import Label, LeadStatus
 from app.models.identity import User
 from app.models.leads import Activity, Campaign, Lead, LeadAssignment, LeadLabel, Task
@@ -909,9 +911,10 @@ def leads_csv(leads: list[Lead]) -> str:
     """Leads as CSV, in Jaldi's column order plus TEG CRM's extra fields."""
     now = now_utc()
     state = {"none": "No tasks", "due": "Due", "overdue": "Overdue"}
+    zone = ZoneInfo(timezone_for(None))  # the downloader's own time
 
     def when(value: datetime | None) -> str | None:
-        return value.strftime("%Y-%m-%d %H:%M UTC") if value else None
+        return value.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z") if value else None
 
     return to_csv(
         [
