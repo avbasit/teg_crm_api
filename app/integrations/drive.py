@@ -277,8 +277,14 @@ class GoogleDrive:
         return response.content
 
     async def delete(self, file_id: str) -> None:
-        """Delete a file or folder (used by the connection check)."""
-        await self._request("DELETE", f"{API}/files/{file_id}")
+        """Move a file or folder to the Shared Drive's bin.
+
+        A Content Manager may trash but not permanently delete on a Shared Drive (Google
+        answers a permanent DELETE with 404), and the bin keeps it recoverable for 30 days.
+        """
+        await self._request(
+            "PATCH", f"{API}/files/{file_id}", params={"fields": "id"}, json={"trashed": True}
+        )
 
 
 class FakeDrive:
