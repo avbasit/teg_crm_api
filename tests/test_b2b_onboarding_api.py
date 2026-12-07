@@ -625,3 +625,57 @@ async def test_templates_rates_and_settings(client, fakes, programmes, make_user
     assert (await client.get("/api/v1/settings/b2b-commissions")).status_code == 200
     assert (await client.get("/api/v1/settings/b2b-templates")).status_code == 403
     assert (await client.get("/api/v1/settings/b2b")).status_code == 403
+
+
+async def test_drive_setup_problem_is_a_clear_error_not_a_crash(
+    client, fakes, programmes, make_user
+):
+    """Live bug 7 Dec 2026: an unreadable or missing Drive key crashed uploads with a 500."""
+    from app.core.config import get_settings
+    from app.integrations import drive as drive_module
+
+    _drive, email = fakes
+    await new_partner(client, email)
+    saved = await client.put(
+        "/api/v1/partner/application",
+        json={**COMPANY, "engagements": {"b2b_collaborator": programmes}},
+    )
+    assert saved.status_code == 200
+
+    config = get_settings()
+    saved_env = (
+        config.app_env,
+        config.google_service_account_json,
+        config.b2b_drive_root_folder_id,
+    )
+    try:
+        config.app_env, config.b2b_drive_root_folder_id = "production", "root-folder"
+        for key in (None, '{"client_email": "x@y", "private_key": "not a key"}'):
+            config.google_service_account_json = key
+            drive_module.use_drive(None)
+            ticket = await client.post(
+                "/api/v1/partner/uploads",
+                json={"kind": "trade_licence", "file_name": "a.pdf",
+                      "mime_type": "application/pdf", "size_bytes": 100},
+            )  # fmt: skip
+            assert ticket.status_code == 503, ticket.text
+            assert ticket.json()["code"] == "drive_not_configured"
+            # Setup details stay out of the partner's view.
+            assert "GOOGLE" not in ticket.json()["detail"]
+
+        # Back to local: secure cookies would not travel over the http test client.
+        config.app_env = saved_env[0]
+        drive_module.use_drive(None)
+        admin = await make_user("administrator")
+        await staff_sign_in(client, admin)
+        response = await client.post("/api/v1/settings/b2b/connection-check", json={})
+        check = response.json()
+        assert (
+            check["drive_ok"] is False
+            and "not a valid service account key" in check["drive_detail"]
+        )
+    finally:
+        config.app_env, config.google_service_account_json, config.b2b_drive_root_folder_id = (
+            saved_env
+        )
+        drive_module.use_drive(None)

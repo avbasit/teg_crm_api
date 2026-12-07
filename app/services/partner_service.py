@@ -6,6 +6,7 @@ Google Drive folder (``<Root>/<code> - <name>/KYC|Agreements|Clients``).
 """
 
 import hashlib
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -38,6 +39,8 @@ from app.models.partners import (
 from app.repositories.audit_repository import add_audit_log
 from app.services import agreement_pdf, partner_email
 from app.services.partner_auth_service import PartnerContext
+
+log = logging.getLogger(__name__)
 
 KYC_KINDS = {"company": ("trade_licence", "signatory_id"), "individual": ("id_passport",)}
 KIND_LABEL = {
@@ -88,9 +91,17 @@ def _today(org: Organization) -> date:
 
 
 def drive_unavailable(exc: Exception) -> AppError:
-    """503 when Google Drive is not set up or refused the request."""
+    """503 when Google Drive is not set up or refused.
+
+    The cause goes to the server log (and the staff connection check), never to the partner.
+    """
+    log.warning("Google Drive problem: %s", exc)
     if isinstance(exc, DriveNotConfiguredError):
-        return AppError(503, "drive_not_configured", str(exc))
+        return AppError(
+            503,
+            "drive_not_configured",
+            "File uploads are not available right now. Please try again later.",
+        )
     return AppError(
         503,
         "drive_unavailable",
@@ -406,9 +417,9 @@ async def ensure_folders(session: AsyncSession, partner: Partner) -> dict[str, s
     """Create ``<Root>/<code> - <name>/`` with KYC, Agreements and Clients, once."""
     if partner.drive_folder_id and all(k in (partner.drive_subfolders or {}) for k in SUBFOLDERS):
         return partner.drive_subfolders
-    drive = get_drive()
     name = f"{partner.code} - {partner.legal_name or partner.contact_email or 'Partner'}"
     try:
+        drive = get_drive()
         folder = partner.drive_folder_id or await drive.create_folder(name, drive.root_folder_id)
         subfolders = dict(partner.drive_subfolders or {})
         for sub in SUBFOLDERS:
@@ -507,8 +518,8 @@ async def confirm_upload(
     taken = await session.scalar(
         select(PartnerDocument.id).where(PartnerDocument.drive_file_id == drive_file_id)
     )
-    drive = get_drive()
     try:
+        drive = get_drive()
         file = await drive.get_file(drive_file_id)
         content = (
             await drive.download(drive_file_id) if expected in file.parents and not taken else b""

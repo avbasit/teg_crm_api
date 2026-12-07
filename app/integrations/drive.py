@@ -94,7 +94,7 @@ class GoogleDrive:
             private_key = serialization.load_pem_private_key(
                 key["private_key"].encode(), password=None
             )
-        except (ValueError, KeyError, TypeError) as exc:
+        except Exception as exc:  # noqa: BLE001 - any unreadable key is a setup problem
             raise DriveNotConfiguredError(
                 "GOOGLE_SERVICE_ACCOUNT_JSON is not a valid service account key."
             ) from exc
@@ -130,14 +130,17 @@ class GoogleDrive:
             f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256()
         )
         assertion = f"{header}.{claims}.{_b64(signature)}"
-        async with httpx.AsyncClient(timeout=20) as http:
-            response = await http.post(
-                TOKEN_URL,
-                data={
-                    "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-                    "assertion": assertion,
-                },
-            )
+        try:
+            async with httpx.AsyncClient(timeout=20) as http:
+                response = await http.post(
+                    TOKEN_URL,
+                    data={
+                        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                        "assertion": assertion,
+                    },
+                )
+        except httpx.HTTPError as exc:
+            raise DriveError(f"Couldn't reach Google sign-in: {exc}") from exc
         if response.status_code != 200:
             raise DriveError(
                 f"Google sign-in failed ({response.status_code}): {response.text[:300]}"
@@ -153,8 +156,11 @@ class GoogleDrive:
             **kwargs.pop("headers", {}),
         }
         params = {"supportsAllDrives": "true", **kwargs.pop("params", {})}
-        async with httpx.AsyncClient(timeout=60) as http:
-            response = await http.request(method, url, headers=headers, params=params, **kwargs)
+        try:
+            async with httpx.AsyncClient(timeout=60) as http:
+                response = await http.request(method, url, headers=headers, params=params, **kwargs)
+        except httpx.HTTPError as exc:
+            raise DriveError(f"Couldn't reach Google Drive: {exc}") from exc
         if response.status_code >= 400:
             raise DriveError(
                 f"Drive {method} failed ({response.status_code}): {response.text[:300]}"
