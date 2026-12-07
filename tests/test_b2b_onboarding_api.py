@@ -670,10 +670,7 @@ async def test_drive_setup_problem_is_a_clear_error_not_a_crash(
         await staff_sign_in(client, admin)
         response = await client.post("/api/v1/settings/b2b/connection-check", json={})
         check = response.json()
-        assert (
-            check["drive_ok"] is False
-            and "not a valid service account key" in check["drive_detail"]
-        )
+        assert check["drive_ok"] is False and "private_key can't be read" in check["drive_detail"]
     finally:
         config.app_env, config.google_service_account_json, config.b2b_drive_root_folder_id = (
             saved_env

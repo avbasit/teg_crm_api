@@ -83,20 +83,67 @@ def _file(data: dict[str, Any]) -> DriveFile:
     )
 
 
+def read_key_json(raw: str) -> dict[str, Any]:
+    """Parse the service account key as pasted into Vercel, forgiving common paste changes.
+
+    Accepts the file as is, wrapped in quotes, base64-encoded, or with real line breaks
+    inside the private key. Errors say what is wrong without showing any secret.
+    """
+    text = raw.strip().lstrip("﻿")
+    if len(text) >= 2 and text[0] == text[-1] == "'":  # wrapped in single quotes
+        text = text[1:-1].strip()
+    if not text.startswith(("{", '"')):
+        try:
+            text = base64.b64decode(text, validate=True).decode().strip()
+        except Exception:  # noqa: BLE001
+            raise DriveNotConfiguredError(
+                "GOOGLE_SERVICE_ACCOUNT_JSON doesn't look like the key file: it should start "
+                "with { (the whole .json file Google downloaded)."
+            ) from None
+    try:
+        key = json.loads(text, strict=False)  # tolerate real line breaks inside strings
+    except ValueError:
+        raise DriveNotConfiguredError(
+            "GOOGLE_SERVICE_ACCOUNT_JSON is not complete JSON. Paste the whole key file again, "
+            "from the first { to the last }."
+        ) from None
+    if isinstance(key, str):  # JSON pasted as a quoted string
+        return read_key_json(key)
+    if not isinstance(key, dict):
+        raise DriveNotConfiguredError("GOOGLE_SERVICE_ACCOUNT_JSON is not the key file.")
+    if key.get("type") not in (None, "service_account"):
+        raise DriveNotConfiguredError(
+            f"GOOGLE_SERVICE_ACCOUNT_JSON is a '{key.get('type')}' file, not a service account key."
+        )
+    missing = [k for k in ("client_email", "private_key") if not key.get(k)]
+    if missing:
+        raise DriveNotConfiguredError(
+            f"GOOGLE_SERVICE_ACCOUNT_JSON is missing {', '.join(missing)}. "
+            "Paste the whole key file."
+        )
+    return key
+
+
+def _pem(value: str) -> str:
+    """The PEM text, with escaped or Windows line breaks turned into real ones."""
+    return value.replace("\\n", "\n").replace("\r\n", "\n").strip() + "\n"
+
+
 class GoogleDrive:
     """Drive v3 over HTTPS as the service account."""
 
     def __init__(self, key_json: str, root_folder_id: str) -> None:
         """Read the service account key (the JSON Google gives when a key is created)."""
+        key = read_key_json(key_json)
+        self._email: str = key["client_email"]
         try:
-            key = json.loads(key_json)
-            self._email: str = key["client_email"]
             private_key = serialization.load_pem_private_key(
-                key["private_key"].encode(), password=None
+                _pem(key["private_key"]).encode(), password=None
             )
         except Exception as exc:  # noqa: BLE001 - any unreadable key is a setup problem
             raise DriveNotConfiguredError(
-                "GOOGLE_SERVICE_ACCOUNT_JSON is not a valid service account key."
+                "GOOGLE_SERVICE_ACCOUNT_JSON: the private_key can't be read. Paste the whole "
+                "key file again, unchanged."
             ) from exc
         if not isinstance(private_key, rsa.RSAPrivateKey):
             raise DriveNotConfiguredError("The service account key is not an RSA key.")
