@@ -1,0 +1,325 @@
+"""Google Drive client for the B2B partner folders (a Shared Drive, via a service account).
+
+The service account signs its own OAuth token request (JWT, RS256) with ``cryptography``,
+so no Google library is needed. All calls pass ``supportsAllDrives=true``: the root folder
+is on a Shared Drive, because a service account has no storage of its own.
+
+Large files never pass through the API (Vercel caps request bodies at about 4.5 MB):
+:meth:`DriveApi.start_upload` opens a *resumable upload session* and the browser sends the
+file straight to Google. Opening the session with the browser's ``Origin`` lets Google
+answer the browser's upload with CORS headers.
+
+Tests and local runs use :class:`FakeDrive` (in memory), chosen by :func:`get_drive`.
+"""
+
+import base64
+import json
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from app.core.config import get_settings
+
+SCOPE = "https://www.googleapis.com/auth/drive"
+TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105 - an address, not a secret
+API = "https://www.googleapis.com/drive/v3"
+UPLOAD = "https://www.googleapis.com/upload/drive/v3"
+FOLDER_MIME = "application/vnd.google-apps.folder"
+FILE_FIELDS = "id,name,mimeType,size,parents,md5Checksum"
+
+
+class DriveError(Exception):
+    """Google Drive refused or failed a request."""
+
+
+class DriveNotConfiguredError(DriveError):
+    """The service account key or root folder is missing (Vercel environment variables)."""
+
+
+@dataclass
+class DriveFile:
+    """What the CRM needs to know about a stored file."""
+
+    id: str
+    name: str
+    mime_type: str
+    size: int
+    parents: list[str]
+
+
+class DriveApi(Protocol):
+    """What the CRM needs from Drive (real client and fake both provide it)."""
+
+    @property
+    def root_folder_id(self) -> str: ...  # noqa: D102
+    async def create_folder(self, name: str, parent_id: str) -> str: ...  # noqa: D102
+    async def start_upload(  # noqa: D102
+        self, name: str, mime_type: str, size: int, parent_id: str, origin: str | None
+    ) -> str: ...
+    async def upload_bytes(  # noqa: D102
+        self, name: str, mime_type: str, data: bytes, parent_id: str
+    ) -> str: ...
+    async def get_file(self, file_id: str) -> DriveFile: ...  # noqa: D102
+    async def download(self, file_id: str) -> bytes: ...  # noqa: D102
+    async def delete(self, file_id: str) -> None: ...  # noqa: D102
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _file(data: dict[str, Any]) -> DriveFile:
+    return DriveFile(
+        id=data["id"],
+        name=data.get("name", ""),
+        mime_type=data.get("mimeType", ""),
+        size=int(data.get("size") or 0),
+        parents=list(data.get("parents") or []),
+    )
+
+
+class GoogleDrive:
+    """Drive v3 over HTTPS as the service account."""
+
+    def __init__(self, key_json: str, root_folder_id: str) -> None:
+        """Read the service account key (the JSON Google gives when a key is created)."""
+        try:
+            key = json.loads(key_json)
+            self._email: str = key["client_email"]
+            private_key = serialization.load_pem_private_key(
+                key["private_key"].encode(), password=None
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise DriveNotConfiguredError(
+                "GOOGLE_SERVICE_ACCOUNT_JSON is not a valid service account key."
+            ) from exc
+        if not isinstance(private_key, rsa.RSAPrivateKey):
+            raise DriveNotConfiguredError("The service account key is not an RSA key.")
+        self._key = private_key
+        self._root = root_folder_id
+        self._token: str | None = None
+        self._token_expires = 0.0
+
+    @property
+    def root_folder_id(self) -> str:
+        """The B2B root folder (on the Shared Drive)."""
+        return self._root
+
+    async def _access_token(self) -> str:
+        if self._token and time.time() < self._token_expires - 60:
+            return self._token
+        now = int(time.time())
+        header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+        claims = _b64(
+            json.dumps(
+                {
+                    "iss": self._email,
+                    "scope": SCOPE,
+                    "aud": TOKEN_URL,
+                    "iat": now,
+                    "exp": now + 3600,
+                }
+            ).encode()
+        )
+        signature = self._key.sign(
+            f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256()
+        )
+        assertion = f"{header}.{claims}.{_b64(signature)}"
+        async with httpx.AsyncClient(timeout=20) as http:
+            response = await http.post(
+                TOKEN_URL,
+                data={
+                    "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                    "assertion": assertion,
+                },
+            )
+        if response.status_code != 200:
+            raise DriveError(
+                f"Google sign-in failed ({response.status_code}): {response.text[:300]}"
+            )
+        body = response.json()
+        self._token = body["access_token"]
+        self._token_expires = time.time() + int(body.get("expires_in", 3600))
+        return self._token
+
+    async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        headers = {
+            "Authorization": f"Bearer {await self._access_token()}",
+            **kwargs.pop("headers", {}),
+        }
+        params = {"supportsAllDrives": "true", **kwargs.pop("params", {})}
+        async with httpx.AsyncClient(timeout=60) as http:
+            response = await http.request(method, url, headers=headers, params=params, **kwargs)
+        if response.status_code >= 400:
+            raise DriveError(
+                f"Drive {method} failed ({response.status_code}): {response.text[:300]}"
+            )
+        return response
+
+    async def create_folder(self, name: str, parent_id: str) -> str:
+        """Create a folder and return its ID."""
+        response = await self._request(
+            "POST",
+            f"{API}/files",
+            params={"fields": "id"},
+            json={"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]},
+        )
+        return response.json()["id"]
+
+    async def start_upload(
+        self, name: str, mime_type: str, size: int, parent_id: str, origin: str | None
+    ) -> str:
+        """Open a resumable upload session; the browser PUTs the file to the returned URL."""
+        headers = {"X-Upload-Content-Type": mime_type, "X-Upload-Content-Length": str(size)}
+        if origin:
+            headers["Origin"] = origin  # Google then allows the browser's upload (CORS)
+        response = await self._request(
+            "POST",
+            f"{UPLOAD}/files",
+            headers=headers,
+            params={"uploadType": "resumable", "fields": FILE_FIELDS},
+            json={"name": name, "parents": [parent_id]},
+        )
+        location = response.headers.get("location")
+        if not location:
+            raise DriveError("Drive did not return an upload address.")
+        return location
+
+    async def upload_bytes(self, name: str, mime_type: str, data: bytes, parent_id: str) -> str:
+        """Upload a small file (generated PDFs) in one request; returns the file ID."""
+        boundary = f"teg{uuid.uuid4().hex}"
+        meta = json.dumps({"name": name, "parents": [parent_id]})
+        body = (
+            (
+                f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
+                f"--{boundary}\r\nContent-Type: {mime_type}\r\n\r\n"
+            ).encode()
+            + data
+            + f"\r\n--{boundary}--\r\n".encode()
+        )
+        response = await self._request(
+            "POST",
+            f"{UPLOAD}/files",
+            params={"uploadType": "multipart", "fields": "id"},
+            headers={"Content-Type": f"multipart/related; boundary={boundary}"},
+            content=body,
+        )
+        return response.json()["id"]
+
+    async def get_file(self, file_id: str) -> DriveFile:
+        """A file's name, type, size and parent folders."""
+        response = await self._request(
+            "GET", f"{API}/files/{file_id}", params={"fields": FILE_FIELDS}
+        )
+        return _file(response.json())
+
+    async def download(self, file_id: str) -> bytes:
+        """The file's contents."""
+        response = await self._request("GET", f"{API}/files/{file_id}", params={"alt": "media"})
+        return response.content
+
+    async def delete(self, file_id: str) -> None:
+        """Delete a file or folder (used by the connection check)."""
+        await self._request("DELETE", f"{API}/files/{file_id}")
+
+
+class FakeDrive:
+    """In-memory Drive for tests and local development.
+
+    Upload sessions return ``fake-drive://<session>``; tests (or the local-only upload
+    route) call :meth:`receive` with the bytes, as Google would.
+    """
+
+    def __init__(self, root_folder_id: str = "fake-root") -> None:
+        """Start empty, with only the root folder."""
+        self._root = root_folder_id
+        self.folders: dict[str, tuple[str, str]] = {root_folder_id: ("Root", "")}
+        self.files: dict[str, tuple[DriveFile, bytes]] = {}
+        self.sessions: dict[str, tuple[str, str, int, str]] = {}
+
+    @property
+    def root_folder_id(self) -> str:
+        """The fake root folder."""
+        return self._root
+
+    async def create_folder(self, name: str, parent_id: str) -> str:
+        """Record a folder."""
+        folder_id = f"folder-{uuid.uuid4().hex[:12]}"
+        self.folders[folder_id] = (name, parent_id)
+        return folder_id
+
+    async def start_upload(
+        self, name: str, mime_type: str, size: int, parent_id: str, origin: str | None
+    ) -> str:
+        """Record a session; the "browser" then calls :meth:`receive`."""
+        session_id = uuid.uuid4().hex
+        self.sessions[session_id] = (name, mime_type, size, parent_id)
+        return f"fake-drive://{session_id}"
+
+    def receive(self, upload_url: str, data: bytes) -> DriveFile:
+        """Finish an upload session, as Google does when the browser PUTs the file."""
+        name, mime_type, _size, parent = self.sessions.pop(upload_url.removeprefix("fake-drive://"))
+        return self._store(name, mime_type, data, parent)
+
+    def _store(self, name: str, mime_type: str, data: bytes, parent_id: str) -> DriveFile:
+        file = DriveFile(f"file-{uuid.uuid4().hex[:12]}", name, mime_type, len(data), [parent_id])
+        self.files[file.id] = (file, data)
+        return file
+
+    async def upload_bytes(self, name: str, mime_type: str, data: bytes, parent_id: str) -> str:
+        """Store a file."""
+        return self._store(name, mime_type, data, parent_id).id
+
+    async def get_file(self, file_id: str) -> DriveFile:
+        """A stored file's details."""
+        if file_id not in self.files:
+            raise DriveError("File not found.")
+        return self.files[file_id][0]
+
+    async def download(self, file_id: str) -> bytes:
+        """A stored file's contents."""
+        if file_id not in self.files:
+            raise DriveError("File not found.")
+        return self.files[file_id][1]
+
+    async def delete(self, file_id: str) -> None:
+        """Forget a file or folder."""
+        self.files.pop(file_id, None)
+        self.folders.pop(file_id, None)
+
+
+_client: DriveApi | None = None
+
+
+def get_drive() -> DriveApi:
+    """The Drive client: Google when configured, the in-memory fake on a local machine.
+
+    Raises:
+        DriveNotConfiguredError: outside local development without the Vercel variables.
+    """
+    global _client  # noqa: PLW0603 - process-wide singleton, swapped only in tests
+    if _client is None:
+        settings = get_settings()
+        if settings.google_service_account_json and settings.b2b_drive_root_folder_id:
+            _client = GoogleDrive(
+                settings.google_service_account_json, settings.b2b_drive_root_folder_id
+            )
+        elif settings.app_env == "local":
+            _client = FakeDrive()
+        else:
+            raise DriveNotConfiguredError(
+                "Google Drive is not set up: add GOOGLE_SERVICE_ACCOUNT_JSON and "
+                "B2B_DRIVE_ROOT_FOLDER_ID in Vercel, then redeploy."
+            )
+    return _client
+
+
+def use_drive(client: DriveApi | None) -> None:
+    """Swap the client (tests)."""
+    global _client  # noqa: PLW0603
+    _client = client

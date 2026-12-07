@@ -66,6 +66,19 @@ class Settings(BaseSettings):
     cron_secret: str | None = None
     """Bearer token GitHub Actions sends to /jobs/*."""
 
+    # B2B Collaborator Portal (partners.tegconsultancy.com pages under /partner).
+    resend_api_key: str | None = None
+    partner_email_from: str = "TEG Consultancy <partners@tegconsultancy.com>"
+    google_service_account_json: str | None = None
+    """The service account's JSON key (one line). It must be Content Manager on the B2B
+    Shared Drive folder."""
+    b2b_drive_root_folder_id: str | None = None
+    partner_cookie_name: str = "teg_partner_session"
+    partner_session_hours: int = 12
+    partner_session_max_days: int = 7
+    partner_verify_hours: int = 48
+    partner_reset_minutes: int = 60
+
     @property
     def meta_configured(self) -> bool:
         """Whether the Meta app's settings are present."""

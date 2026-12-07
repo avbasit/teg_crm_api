@@ -375,7 +375,11 @@ ADMIN_SETTINGS = [
     "settings.duplicates",
     "settings.integrations",
     "settings.audit_log",
+    "settings.b2b_templates",
+    "settings.b2b_commissions",
+    "settings.b2b",
 ]
+B2B = ["b2b.applications", "b2b.partners"]  # B2B Partners (7 Dec 2026)
 MARKETING = ["dashboard.pipeline", "dashboard.productivity", "dashboard.marketing"]
 ALL_LEADS = ["leads.all", "leads.unassigned", "leads.duplicates", "leads.import"]
 
@@ -384,6 +388,7 @@ EXPECTED_MENUS = {
         "dashboard": MARKETING,
         "leads": ALL_LEADS,
         "campaigns": [],
+        "b2b": B2B,
         "users": [],
         "teams": [],
         "settings": ADMIN_SETTINGS,
@@ -392,6 +397,7 @@ EXPECTED_MENUS = {
         "dashboard": MARKETING,
         "leads": ALL_LEADS,
         "campaigns": [],
+        "b2b": B2B,
         "users": [],
         "teams": [],
         "settings": ADMIN_SETTINGS,
@@ -417,6 +423,12 @@ EXPECTED_MENUS = {
         "teams": [],
     },
     "agent": {"leads": ["leads.all"]},
+    # Agent's CRM rights plus the B2B pages (decision 7 Dec 2026).
+    "partnerships_manager": {
+        "leads": ["leads.all"],
+        "b2b": B2B,
+        "settings": ["settings.b2b_commissions"],
+    },
 }
 
 

@@ -1,0 +1,423 @@
+"""`/b2b` and `/settings/b2b-*`: TEG staff pages for the B2B channel.
+
+Rights come from the menu grid (b2b.applications, b2b.partners, settings.b2b_templates,
+settings.b2b_commissions, settings.b2b); only Super Admin, Administrator and
+Partnerships Manager hold them.
+"""
+
+import uuid
+from typing import Literal
+
+from fastapi import APIRouter, Query, Request, Response, status
+
+from app.core.database import DbSession
+from app.core.errors import forbidden, invalid
+from app.dependencies import CurrentUserDep, RequirePermission
+from app.models.organization import Organization
+from app.models.partners import CommissionRate
+from app.routers.partner import ERRORS, build_application, file_response, ticket_out
+from app.schemas.partners import (
+    ApplicationRow,
+    B2BSettingsOut,
+    B2BSettingsUpdate,
+    ConnectionCheckOut,
+    CountersignComplete,
+    CountersignStart,
+    NoteIn,
+    PartnerPage,
+    PartnerProfileOut,
+    PartnerProgramOut,
+    PartnerRow,
+    RateIn,
+    RateOut,
+    RatesOut,
+    ReasonIn,
+    TemplateIn,
+    TemplateOut,
+    UploadTicketOut,
+)
+from app.services import b2b_service, partner_service
+
+router = APIRouter(tags=["b2b"])
+
+
+def _rate_out(rate: CommissionRate) -> RateOut:
+    return RateOut.model_validate(rate, from_attributes=True)
+
+
+# --- Applications ------------------------------------------------------------------------------
+
+
+@router.get(
+    "/b2b/applications",
+    response_model=list[ApplicationRow],
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "view")],
+    summary="Applications queue",
+)
+async def applications(
+    current: CurrentUserDep,
+    session: DbSession,
+    status_filter: Literal["under_review", "approved", "changes_requested"] | None = Query(
+        default=None, alias="status"
+    ),
+) -> list[ApplicationRow]:
+    """Agreements under review, approved (to countersign) and sent back for changes."""
+    return [
+        ApplicationRow.model_validate(r)
+        for r in await b2b_service.list_applications(session, current, status_filter)
+    ]
+
+
+@router.post(
+    "/b2b/agreements/{agreement_id}/approve",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Approve an agreement",
+)
+async def approve(
+    agreement_id: uuid.UUID,
+    body: NoteIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> Response:
+    """Signature and reference are right: the agreement waits for TEG's countersigned copy."""
+    await b2b_service.approve(session, request, current, agreement_id, body.note)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/b2b/agreements/{agreement_id}/request-changes",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Request changes",
+)
+async def request_changes(
+    agreement_id: uuid.UUID,
+    body: ReasonIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> Response:
+    """Send it back to the partner with a reason (emailed to them)."""
+    await b2b_service.request_changes(session, request, current, agreement_id, body.reason.strip())
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/b2b/agreements/{agreement_id}/reject",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Reject an agreement",
+)
+async def reject(
+    agreement_id: uuid.UUID,
+    body: ReasonIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> Response:
+    """Turn the agreement down with a reason (emailed to the partner)."""
+    await b2b_service.reject(session, request, current, agreement_id, body.reason.strip())
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/b2b/agreements/{agreement_id}/countersign-upload",
+    response_model=UploadTicketOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Start countersigned upload",
+)
+async def countersign_upload(
+    agreement_id: uuid.UUID,
+    body: CountersignStart,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> UploadTicketOut:
+    """Announce TEG's countersigned PDF; the browser sends it straight to Google Drive."""
+    ticket = await b2b_service.countersign_upload(
+        session, request, current, agreement_id, body.mime_type, body.size_bytes
+    )
+    return ticket_out(ticket)
+
+
+@router.post(
+    "/b2b/agreements/{agreement_id}/countersigned",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Finish countersigned upload",
+)
+async def countersigned(
+    agreement_id: uuid.UUID,
+    body: CountersignComplete,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> Response:
+    """Record the executed copy: agreement and partner become Active (partner emailed)."""
+    await b2b_service.countersign_complete(
+        session, request, current, agreement_id, body.document_id, body.drive_file_id
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Partners ----------------------------------------------------------------------------------
+
+
+@router.get(
+    "/b2b/partners",
+    response_model=PartnerPage,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.partners", "view")],
+    summary="Partners",
+)
+async def partners(
+    current: CurrentUserDep,
+    session: DbSession,
+    status_filter: str | None = Query(default=None, alias="status"),
+    search: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> PartnerPage:
+    """Every partner, newest first."""
+    items, total = await b2b_service.list_partners(
+        session, current, status_filter, search, limit, offset
+    )
+    return PartnerPage(items=[PartnerRow.model_validate(i) for i in items], total=total)
+
+
+async def _profile(
+    session: DbSession, current: CurrentUserDep, partner_id: uuid.UUID
+) -> PartnerProfileOut:
+    partner = await b2b_service._partner(session, current, partner_id)  # noqa: SLF001
+    body = await build_application(session, partner, history=True)
+    rates = await b2b_service.rates(session, current.organization_id, partner.id)
+    return PartnerProfileOut.model_validate(
+        {
+            **body,
+            "id": partner.id,
+            "login_email": await b2b_service.login_email(session, partner.id),
+            "created_at": partner.created_at,
+            "approved_at": partner.approved_at,
+            "rates": [_rate_out(r) for r in rates],
+        }
+    )
+
+
+@router.get(
+    "/b2b/partners/{partner_id}",
+    response_model=PartnerProfileOut,
+    responses=ERRORS,
+    summary="Partner profile",
+)
+async def partner(
+    partner_id: uuid.UUID, current: CurrentUserDep, session: DbSession
+) -> PartnerProfileOut:
+    """Details, files, engagements and every agreement version (Applications or Partners rights)."""
+    if not (current.can("b2b.partners", "view") or current.can("b2b.applications", "view")):
+        raise forbidden()
+    return await _profile(session, current, partner_id)
+
+
+@router.post(
+    "/b2b/partners/{partner_id}/{action}",
+    response_model=PartnerProfileOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.partners", "edit")],
+    summary="Suspend, reactivate or terminate",
+)
+async def partner_status(
+    partner_id: uuid.UUID,
+    action: Literal["suspend", "activate", "terminate"],
+    body: NoteIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> PartnerProfileOut:
+    """Suspend an active partner, reactivate a suspended one, or terminate.
+
+    A reason is required to suspend or terminate.
+    """
+    reason = (body.note or "").strip() or None
+    if action != "activate" and (not reason or len(reason) < 3):
+        raise invalid("reason_required", "Please give a reason.")
+    await b2b_service.set_partner_status(session, request, current, partner_id, action, reason)
+    return await _profile(session, current, partner_id)
+
+
+@router.get(
+    "/b2b/documents/{document_id}/file", responses=ERRORS, summary="Download a partner file"
+)
+async def download(
+    document_id: uuid.UUID, request: Request, current: CurrentUserDep, session: DbSession
+) -> Response:
+    """A partner's KYC file or agreement (every download is audited)."""
+    if not (current.can("b2b.partners", "view") or current.can("b2b.applications", "view")):
+        raise forbidden()
+    document, content = await b2b_service.staff_download(session, request, current, document_id)
+    return file_response(document.file_name, document.mime_type, content)
+
+
+@router.put(
+    "/b2b/partners/{partner_id}/rates",
+    response_model=PartnerProfileOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b_commissions", "edit")],
+    summary="Set a partner's own rate",
+)
+async def set_partner_rate(
+    partner_id: uuid.UUID,
+    body: RateIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> PartnerProfileOut:
+    """Override the standard rate for this partner (clear it with `rate_type: null`).
+
+    It applies to agreements generated from now on; signed annexes never change.
+    """
+    await b2b_service.set_rate(
+        session, request, current, partner_id, b2b_service.RateIn(**body.model_dump())
+    )
+    return await _profile(session, current, partner_id)
+
+
+# --- Settings: commissions, templates, B2B ---------------------------------------------------
+
+
+@router.get(
+    "/settings/b2b-commissions",
+    response_model=RatesOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b_commissions", "view")],
+    summary="Standard rates",
+)
+async def standard_rates(current: CurrentUserDep, session: DbSession) -> RatesOut:
+    """The standard rate per programme and engagement type."""
+    programmes = await partner_service.active_programs(session, current.organization_id)
+    rates = await b2b_service.rates(session, current.organization_id, None)
+    return RatesOut(
+        programmes=[PartnerProgramOut.model_validate(p) for p in programmes],
+        rates=[_rate_out(r) for r in rates],
+    )
+
+
+@router.put(
+    "/settings/b2b-commissions",
+    response_model=RatesOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b_commissions", "edit")],
+    summary="Set a standard rate",
+)
+async def set_standard_rate(
+    body: RateIn, request: Request, current: CurrentUserDep, session: DbSession
+) -> RatesOut:
+    """Set (or clear, with `rate_type: null`) the standard rate for a programme and type."""
+    await b2b_service.set_rate(
+        session, request, current, None, b2b_service.RateIn(**body.model_dump())
+    )
+    return await standard_rates(current, session)
+
+
+@router.get(
+    "/settings/b2b-templates",
+    response_model=list[TemplateOut],
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b_templates", "view")],
+    summary="Agreement templates",
+)
+async def templates(current: CurrentUserDep, session: DbSession) -> list[TemplateOut]:
+    """Every version of both templates, newest first."""
+    return [
+        TemplateOut.model_validate(t)
+        for t in await b2b_service.templates(session, current.organization_id)
+    ]
+
+
+@router.post(
+    "/settings/b2b-templates",
+    response_model=TemplateOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b_templates", "create")],
+    summary="New template version",
+)
+async def new_template(
+    body: TemplateIn, request: Request, current: CurrentUserDep, session: DbSession
+) -> TemplateOut:
+    """Save a new version; agreements generated from now on use it (signed ones never change)."""
+    template = await b2b_service.new_template_version(
+        session,
+        request,
+        current,
+        body.engagement_type,
+        body.title,
+        [c.model_dump() for c in body.clauses],
+    )
+    return TemplateOut.model_validate(template)
+
+
+@router.get(
+    "/settings/b2b-templates/{template_id}/preview",
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b_templates", "view")],
+    summary="Preview a template",
+)
+async def preview(
+    template_id: uuid.UUID,
+    current: CurrentUserDep,
+    session: DbSession,
+    partner_type: Literal["company", "individual"] = "company",
+) -> Response:
+    """The template as a PDF with sample details."""
+    pdf = await b2b_service.preview_template(session, current, template_id, partner_type)
+    return file_response("agreement-preview.pdf", "application/pdf", pdf)
+
+
+@router.get(
+    "/settings/b2b",
+    response_model=B2BSettingsOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b", "view")],
+    summary="B2B settings",
+)
+async def b2b_settings(current: CurrentUserDep, session: DbSession) -> B2BSettingsOut:
+    """Protection window, file limit, and whether Google Drive and email are set up."""
+    org = await session.get(Organization, current.organization_id)
+    assert org is not None
+    return B2BSettingsOut.model_validate(b2b_service.settings_out(org))
+
+
+@router.patch(
+    "/settings/b2b",
+    response_model=B2BSettingsOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b", "edit")],
+    summary="Change B2B settings",
+)
+async def update_b2b_settings(
+    body: B2BSettingsUpdate, request: Request, current: CurrentUserDep, session: DbSession
+) -> B2BSettingsOut:
+    """Change the protection window or the file size limit."""
+    org = await b2b_service.update_settings(
+        session, request, current, body.model_dump(exclude_unset=True)
+    )
+    return B2BSettingsOut.model_validate(b2b_service.settings_out(org))
+
+
+@router.post(
+    "/settings/b2b/connection-check",
+    response_model=ConnectionCheckOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b", "edit")],
+    summary="Check Drive and email",
+)
+async def connection_check(current: CurrentUserDep, session: DbSession) -> ConnectionCheckOut:
+    """Create and remove a test folder in the B2B Drive folder, and email you a test message."""
+    return ConnectionCheckOut.model_validate(await b2b_service.connection_check(session, current))

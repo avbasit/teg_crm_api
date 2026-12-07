@@ -1,0 +1,357 @@
+"""`/partner`: the B2B Partner Portal (sign-up, sign-in, the application and its files).
+
+Partners use their own cookie (``teg_partner_session``) and only ever see their own record:
+the partner always comes from the session, never from the request.
+"""
+
+import uuid
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.database import DbSession
+from app.core.errors import AppError
+from app.dependencies import PartnerDep
+from app.integrations.drive import FakeDrive, get_drive
+from app.models.organization import Organization
+from app.models.partners import Partner
+from app.schemas.common import ErrorResponse
+from app.schemas.partners import (
+    AgreementOut,
+    ApplicationOut,
+    ApplicationUpdate,
+    CommissionRow,
+    DocumentOut,
+    EmailIn,
+    EngagementOut,
+    GenerateIn,
+    PartnerLogin,
+    PartnerMe,
+    PartnerProgramOut,
+    PartnerSignup,
+    ResetIn,
+    TokenIn,
+    UploadComplete,
+    UploadStart,
+    UploadTicketOut,
+)
+from app.services import b2b_service, partner_auth_service, partner_service
+from app.services.partner_auth_service import PartnerContext
+from app.services.partner_service import UploadTicket
+
+router = APIRouter(prefix="/partner", tags=["partner portal"])
+ERRORS = {code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422, 423, 429, 503)}
+
+
+# --- Shared builders (also used by the staff pages) ---------------------------------------------
+
+
+async def build_application(
+    session: AsyncSession, partner: Partner, *, history: bool = False
+) -> dict[str, object]:
+    """The application as JSON-ready fields (partner portal and staff profile)."""
+    org = await session.get(Organization, partner.organization_id)
+    assert org is not None
+    engagements = await partner_service.engagements_of(session, partner.id)
+    programmes = await partner_service.programmes_of(session, [e.id for e in engagements])
+    agreements = await partner_service.agreements_of(session, [e.id for e in engagements])
+    documents = await partner_service.documents_of(session, partner.id)
+    commissions = await b2b_service.annex_rows(session, [a.id for a in agreements])
+
+    def agreement_out(agreement: object) -> AgreementOut:
+        out = AgreementOut.model_validate(agreement, from_attributes=True)
+        out.commissions = [
+            CommissionRow.model_validate(c, from_attributes=True)
+            for c in commissions.get(out.id, [])
+        ]
+        return out
+
+    engagement_rows = []
+    for engagement in engagements:
+        current = partner_service.current_agreement(agreements, engagement.id)
+        engagement_rows.append(
+            EngagementOut(
+                id=engagement.id,
+                engagement_type=engagement.engagement_type,
+                status=engagement.status,  # type: ignore[arg-type]
+                activated_at=engagement.activated_at,
+                programmes=[PartnerProgramOut.model_validate(p) for p in programmes[engagement.id]],
+                agreement=agreement_out(current) if current else None,
+                history=[
+                    agreement_out(a)
+                    for a in agreements
+                    if a.engagement_id == engagement.id and a is not current
+                ]
+                if history
+                else [],
+            )
+        )
+    return {
+        "code": partner.code,
+        "status": partner.status,
+        "status_reason": partner.status_reason,
+        "partner_type": partner.partner_type,
+        "legal_name": partner.legal_name,
+        "signatory_name": partner.signatory_name,
+        "contact_person_name": partner.contact_person_name,
+        "contact_phone": partner.contact_phone_e164,
+        "contact_email": partner.contact_email,
+        "address": partner.address or {},
+        "editable": partner.status in partner_service.EDITABLE,
+        "missing": partner_service.missing_steps(partner, engagements, programmes, documents),
+        "required_documents": list(partner_service.KYC_KINDS.get(partner.partner_type or "", ())),
+        "documents": [
+            DocumentOut.model_validate(d) for d in documents if history or d.replaced_at is None
+        ],
+        "engagements": engagement_rows,
+        "programmes": [
+            PartnerProgramOut.model_validate(p)
+            for p in await partner_service.active_programs(session, partner.organization_id)
+        ],
+        "declaration_at": partner.declaration_at,
+        "submitted_at": partner.submitted_at,
+        "max_file_mb": int(partner_service.b2b_settings(org)["max_file_mb"]),
+    }
+
+
+def ticket_out(ticket: UploadTicket) -> UploadTicketOut:
+    """The upload address; the local fake Drive is reached through the dev route below."""
+    url = ticket.upload_url
+    if url.startswith("fake-drive://"):
+        url = f"{get_settings().api_prefix}/partner/dev-drive/{url.removeprefix('fake-drive://')}"
+    return UploadTicketOut(document_id=ticket.document_id, upload_url=url)
+
+
+def file_response(name: str, mime_type: str, content: bytes, *, inline: bool = True) -> Response:
+    """A file download (never a Drive link)."""
+    disposition = "inline" if inline else "attachment"
+    return Response(
+        content=content,
+        media_type=mime_type,
+        headers={
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name)}",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# --- Sign-in -----------------------------------------------------------------------------------
+
+
+def _set_cookie(response: Response, token: str) -> None:
+    settings = get_settings()
+    response.set_cookie(
+        settings.partner_cookie_name,
+        token,
+        max_age=settings.partner_session_max_days * 24 * 3600,
+        httponly=True,
+        secure=settings.secure_cookies,
+        samesite="lax",
+        path="/",
+    )
+
+
+def _me(context: PartnerContext) -> PartnerMe:
+    partner = context.partner
+    return PartnerMe(
+        email=context.user.email,
+        partner_id=partner.id,
+        code=partner.code,
+        name=partner.legal_name,
+        partner_type=partner.partner_type,
+        status=partner.status,
+    )  # type: ignore[arg-type]
+
+
+@router.post(
+    "/auth/signup",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    summary="Partner sign-up",
+)
+async def signup(body: PartnerSignup, request: Request, session: DbSession) -> Response:
+    """Step 1: create the login and email a verification link (valid 48 hours)."""
+    await partner_auth_service.signup(session, request, body.email, body.password)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/auth/verify-email", response_model=PartnerMe, responses=ERRORS, summary="Confirm email"
+)
+async def verify_email(
+    body: TokenIn, request: Request, response: Response, session: DbSession
+) -> PartnerMe:
+    """Confirm the email from the link and sign in."""
+    context, token = await partner_auth_service.verify_email(session, request, body.token)
+    _set_cookie(response, token)
+    return _me(context)
+
+
+@router.post(
+    "/auth/resend-verification",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Resend verification",
+)
+async def resend_verification(body: EmailIn, session: DbSession) -> Response:
+    """Send the verification link again (always answers 204)."""
+    await partner_auth_service.resend_verification(session, body.email)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/auth/login", response_model=PartnerMe, responses=ERRORS, summary="Partner sign-in")
+async def login(
+    body: PartnerLogin, request: Request, response: Response, session: DbSession
+) -> PartnerMe:
+    """Sign in with email and password (5 wrong tries lock the login for 15 minutes)."""
+    context, token = await partner_auth_service.login(session, request, body.email, body.password)
+    _set_cookie(response, token)
+    return _me(context)
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Partner sign-out")
+async def logout(partner: PartnerDep, response: Response, session: DbSession) -> Response:
+    """End the session."""
+    await partner_auth_service.logout(session, partner)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    response.delete_cookie(get_settings().partner_cookie_name, path="/")
+    return response
+
+
+@router.post(
+    "/auth/forgot-password", status_code=status.HTTP_204_NO_CONTENT, summary="Forgot password"
+)
+async def forgot_password(body: EmailIn, session: DbSession) -> Response:
+    """Email a reset link (always answers 204, so it can't be used to find accounts)."""
+    await partner_auth_service.forgot_password(session, body.email)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/auth/reset-password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    summary="Reset password",
+)
+async def reset_password(body: ResetIn, request: Request, session: DbSession) -> Response:
+    """Set a new password from the link; every session is signed out."""
+    await partner_auth_service.reset_password(session, request, body.token, body.password)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/auth/me", response_model=PartnerMe, responses=ERRORS, summary="Signed-in partner")
+async def me(partner: PartnerDep) -> PartnerMe:
+    """Who is signed in to the Partner Portal."""
+    return _me(partner)
+
+
+# --- Application -------------------------------------------------------------------------------
+
+
+@router.get(
+    "/application", response_model=ApplicationOut, responses=ERRORS, summary="My application"
+)
+async def get_application(partner: PartnerDep, session: DbSession) -> ApplicationOut:
+    """Everything in the application: details, files, engagements, agreements and what's missing."""
+    return ApplicationOut.model_validate(await build_application(session, partner.partner))
+
+
+@router.put("/application", response_model=ApplicationOut, responses=ERRORS, summary="Save a step")
+async def update_application(
+    body: ApplicationUpdate, request: Request, partner: PartnerDep, session: DbSession
+) -> ApplicationOut:
+    """Save details, partner type or engagements. Changing anything replaces unsigned agreements."""
+    changes = body.model_dump(exclude_unset=True)
+    await partner_service.update_application(session, request, partner, changes)
+    return ApplicationOut.model_validate(await build_application(session, partner.partner))
+
+
+@router.post(
+    "/uploads", response_model=UploadTicketOut, responses=ERRORS, summary="Start an upload"
+)
+async def start_upload(
+    body: UploadStart, request: Request, partner: PartnerDep, session: DbSession
+) -> UploadTicketOut:
+    """Announce a KYC file or a signed agreement.
+
+    The browser then PUTs the file to `upload_url` (Google Drive) and calls
+    `/uploads/{document_id}/complete` with the returned file `id`.
+    """
+    ticket = await partner_service.kyc_upload(
+        session,
+        request,
+        partner,
+        kind=body.kind,
+        mime_type=body.mime_type,
+        size_bytes=body.size_bytes,
+        agreement_id=body.agreement_id,
+    )
+    return ticket_out(ticket)
+
+
+@router.post(
+    "/uploads/{document_id}/complete",
+    response_model=ApplicationOut,
+    responses=ERRORS,
+    summary="Finish an upload",
+)
+async def complete_upload(
+    document_id: uuid.UUID,
+    body: UploadComplete,
+    request: Request,
+    partner: PartnerDep,
+    session: DbSession,
+) -> ApplicationOut:
+    """Check and record the uploaded file."""
+    await partner_service.complete_partner_upload(
+        session, request, partner, document_id, body.drive_file_id, body.agreement_id
+    )
+    return ApplicationOut.model_validate(await build_application(session, partner.partner))
+
+
+@router.post(
+    "/application/agreements",
+    response_model=ApplicationOut,
+    responses=ERRORS,
+    summary="Generate agreements",
+)
+async def generate_agreements(
+    body: GenerateIn, request: Request, partner: PartnerDep, session: DbSession
+) -> ApplicationOut:
+    """Step 6: confirm the declaration; one agreement PDF (with Annex 1) per engagement."""
+    del body  # the declaration must be true (checked by the schema)
+    await partner_service.generate_agreements(session, request, partner)
+    return ApplicationOut.model_validate(await build_application(session, partner.partner))
+
+
+@router.post(
+    "/application/submit", response_model=ApplicationOut, responses=ERRORS, summary="Send to TEG"
+)
+async def submit(
+    request: Request, partner: PartnerDep, session: DbSession, body: dict[str, object] | None = None
+) -> ApplicationOut:
+    """Send the signed agreements to TEG for review."""
+    del body
+    await partner_service.submit(session, request, partner)
+    return ApplicationOut.model_validate(await build_application(session, partner.partner))
+
+
+@router.get("/documents/{document_id}/file", responses=ERRORS, summary="Download my file")
+async def download(document_id: uuid.UUID, partner: PartnerDep, session: DbSession) -> Response:
+    """One of my files (KYC or agreement), served through the API."""
+    document, content = await partner_service.read_document(
+        session, partner.partner_id, document_id
+    )
+    return file_response(document.file_name, document.mime_type, content)
+
+
+@router.put("/dev-drive/{upload_id}", include_in_schema=False)
+async def dev_drive_upload(upload_id: str, request: Request) -> dict[str, object]:
+    """Local development only: receives the browser's upload for the in-memory fake Drive."""
+    drive = get_drive()
+    if get_settings().app_env != "local" or not isinstance(drive, FakeDrive):
+        raise AppError(404, "not_found", "Not found.")
+    file = drive.receive(f"fake-drive://{upload_id}", await request.body())
+    return {"id": file.id, "name": file.name, "mimeType": file.mime_type, "size": str(file.size)}

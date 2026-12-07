@@ -38,8 +38,36 @@ from app.models.leads import (
 )
 from app.models.logs import AuditLog, AuthEvent
 from app.models.organization import Organization
+from app.models.partners import (
+    AgreementAnnex,
+    AgreementCommission,
+    AgreementTemplate,
+    CommissionRate,
+    EmailLog,
+    Partner,
+    PartnerAgreement,
+    PartnerDocument,
+    PartnerEngagement,
+    PartnerEngagementProgram,
+    PartnerSession,
+    PartnerToken,
+    PartnerUser,
+)
 
 __all__ = [
+    "AgreementAnnex",
+    "AgreementCommission",
+    "AgreementTemplate",
+    "CommissionRate",
+    "EmailLog",
+    "Partner",
+    "PartnerAgreement",
+    "PartnerDocument",
+    "PartnerEngagement",
+    "PartnerEngagementProgram",
+    "PartnerSession",
+    "PartnerToken",
+    "PartnerUser",
     "Activity",
     "Ad",
     "AdAccount",

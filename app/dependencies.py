@@ -13,8 +13,9 @@ from fastapi import Depends, Request
 from app.core.config import get_settings
 from app.core.database import DbSession
 from app.core.errors import AppError, forbidden
-from app.services import auth_service
+from app.services import auth_service, partner_auth_service
 from app.services.access import Action, CurrentUser
+from app.services.partner_auth_service import PartnerContext
 
 NOT_SIGNED_IN = AppError(401, "not_authenticated", "Please sign in to continue.")
 PASSWORD_CHANGE_REQUIRED = AppError(
@@ -58,3 +59,23 @@ def RequirePermission(menu_key: str, action: Action) -> object:  # noqa: N802 - 
         return current
 
     return Depends(check)
+
+
+# --- Partner portal (separate cookie: a partner session never passes a staff check) ---------
+
+NOT_SIGNED_IN_PARTNER = AppError(401, "not_authenticated", "Please sign in to the Partner Portal.")
+
+
+async def get_partner(request: Request, session: DbSession) -> PartnerContext:
+    """The signed-in partner (from ``teg_partner_session``)."""
+    token = request.cookies.get(get_settings().partner_cookie_name)
+    if not token:
+        raise NOT_SIGNED_IN_PARTNER
+    context = await partner_auth_service.authenticate(session, token)
+    if context is None:
+        raise NOT_SIGNED_IN_PARTNER
+    return context
+
+
+PartnerDep = Annotated[PartnerContext, Depends(get_partner)]
+"""Signed-in partner. Every partner query must use ``partner.partner_id``, never a request value."""

@@ -1,0 +1,627 @@
+"""B2B Phase B1: partner sign-up, application, KYC, agreements, review, countersignature.
+
+Google Drive and email are replaced by in-memory fakes (same interfaces as the real clients).
+"""
+
+import re
+import uuid
+
+import pytest
+
+pytestmark = [pytest.mark.anyio, pytest.mark.live_db]
+
+PASSWORD = "Correct-Horse-42"
+PARTNER_PASSWORD = "Partner-Pass-2026"
+PDF = b"%PDF-1.4\n% test file\n" + b"x" * 200
+PNG = b"\x89PNG\r\n\x1a\n" + b"y" * 100
+
+
+@pytest.fixture
+def fakes():
+    """Fake Drive and email for the test; real email 'configured' so sends are logged as sent."""
+    from app.core.config import get_settings
+    from app.integrations import drive as drive_module
+    from app.integrations import email as email_module
+
+    config = get_settings()
+    saved = config.resend_api_key
+    config.resend_api_key = "test-key"
+    drive, email = drive_module.FakeDrive(), email_module.FakeEmail()
+    drive_module.use_drive(drive)
+    email_module.use_email(email)
+    yield drive, email
+    drive_module.use_drive(None)
+    email_module.use_email(None)
+    config.resend_api_key = saved
+
+
+@pytest.fixture
+async def programmes(db_session_factory):
+    """Two active programmes for the partner to choose."""
+    from sqlalchemy import select
+
+    from app.models import Organization, Program
+
+    async with db_session_factory() as session:
+        org = await session.scalar(select(Organization).where(Organization.slug == "teg"))
+        made = [
+            Program(
+                organization_id=org.id,
+                code=f"B2BT{uuid.uuid4().hex[:6]}",
+                name=f"Zeta Golden Visa {i}",
+                country="PT",
+                is_active=True,
+            )
+            for i in (1, 2)
+        ]
+        session.add_all(made)
+        await session.commit()
+        return [str(p.id) for p in made]
+
+
+async def staff_sign_in(client, user):
+    client.cookies.clear()
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": user.username, "password": PASSWORD}
+    )
+    assert response.status_code == 200, response.text
+
+
+def link_token(email, kind: str) -> str:
+    message = email.sent[-1]
+    match = re.search(rf"/partner/{kind}\?token=([A-Za-z0-9_\-]+)", message.text)
+    assert match, message.text
+    return match.group(1)
+
+
+async def new_partner(client, email, address: str | None = None) -> str:
+    """Sign up and verify; the client then holds the partner cookie. Returns the login email."""
+    client.cookies.clear()
+    address = address or f"p{uuid.uuid4().hex[:8]}@example.com"
+    signed = await client.post(
+        "/api/v1/partner/auth/signup", json={"email": address, "password": PARTNER_PASSWORD}
+    )
+    assert signed.status_code == 204, signed.text
+    verified = await client.post(
+        "/api/v1/partner/auth/verify-email", json={"token": link_token(email, "verify")}
+    )
+    assert verified.status_code == 200, verified.text
+    return address
+
+
+async def upload(
+    client, drive, kind: str, data: bytes, mime: str = "application/pdf", agreement_id=None
+) -> dict:
+    ticket = await client.post(
+        "/api/v1/partner/uploads",
+        json={
+            "kind": kind,
+            "file_name": f"{kind}.pdf",
+            "mime_type": mime,
+            "size_bytes": len(data),
+            "agreement_id": agreement_id,
+        },
+    )
+    assert ticket.status_code == 200, ticket.text
+    body = ticket.json()
+    file = drive.receive("fake-drive://" + body["upload_url"].rsplit("/", 1)[1], data)
+    done = await client.post(
+        f"/api/v1/partner/uploads/{body['document_id']}/complete",
+        json={"drive_file_id": file.id, "agreement_id": agreement_id},
+    )
+    return {"response": done, "document_id": body["document_id"], "file_id": file.id}
+
+
+COMPANY = {
+    "partner_type": "company",
+    "legal_name": "Acme Advisory LLC",
+    "signatory_name": "Sam Lee",
+    "contact_person_name": "Jo Khan",
+    "contact_phone": "+971 50 123 4567",
+    "contact_email": "office@acme.example",
+    "address": {"line1": "Office 4", "city": "Dubai", "country": "United Arab Emirates"},
+}
+
+
+async def ready_to_generate(client, drive, programmes, *, both: bool = False) -> dict:
+    engagements = {"b2b_collaborator": programmes}
+    if both:
+        engagements["submission_agent"] = programmes[:1]
+    saved = await client.put(
+        "/api/v1/partner/application", json={**COMPANY, "engagements": engagements}
+    )
+    assert saved.status_code == 200, saved.text
+    assert (await upload(client, drive, "trade_licence", PDF))["response"].status_code == 200
+    last = await upload(client, drive, "signatory_id", PNG, mime="image/png")
+    assert last["response"].status_code == 200, last["response"].text
+    return last["response"].json()
+
+
+async def generate_and_submit(client, drive) -> dict:
+    generated = await client.post(
+        "/api/v1/partner/application/agreements", json={"declaration": True}
+    )
+    assert generated.status_code == 200, generated.text
+    for engagement in generated.json()["engagements"]:
+        signed = await upload(
+            client, drive, "agreement_signed", PDF, agreement_id=engagement["agreement"]["id"]
+        )
+        assert signed["response"].status_code == 200, signed["response"].text
+    submitted = await client.post("/api/v1/partner/application/submit", json={})
+    assert submitted.status_code == 200, submitted.text
+    return submitted.json()
+
+
+async def test_signup_verify_login_and_reset(client, fakes):
+    drive, email = fakes
+    address = f"p{uuid.uuid4().hex[:8]}@example.com"
+    weak = await client.post(
+        "/api/v1/partner/auth/signup", json={"email": address, "password": "short"}
+    )
+    assert weak.status_code == 422 and weak.json()["code"] == "weak_password"
+
+    assert (
+        await client.post(
+            "/api/v1/partner/auth/signup", json={"email": address, "password": PARTNER_PASSWORD}
+        )
+    ).status_code == 204
+    again = await client.post(
+        "/api/v1/partner/auth/signup", json={"email": address.upper(), "password": PARTNER_PASSWORD}
+    )
+    assert again.status_code == 409 and again.json()["code"] == "email_taken"
+
+    early = await client.post(
+        "/api/v1/partner/auth/login", json={"email": address, "password": PARTNER_PASSWORD}
+    )
+    assert early.status_code == 403 and early.json()["code"] == "email_not_verified"
+
+    verified = await client.post(
+        "/api/v1/partner/auth/verify-email", json={"token": link_token(email, "verify")}
+    )
+    assert verified.status_code == 200 and verified.json()["code"].startswith("P-")
+    assert verified.json()["status"] == "draft"
+    reused = await client.post(
+        "/api/v1/partner/auth/verify-email", json={"token": link_token(email, "verify")}
+    )
+    assert reused.status_code == 422 and reused.json()["code"] == "link_expired"
+
+    me = await client.get("/api/v1/partner/auth/me")
+    assert me.status_code == 200 and me.json()["email"] == address
+    # A partner session is not a staff session.
+    assert (await client.get("/api/v1/auth/me")).status_code == 401
+    assert (await client.get("/api/v1/b2b/applications")).status_code == 401
+
+    assert (await client.post("/api/v1/partner/auth/logout", json={})).status_code == 204
+    assert (await client.get("/api/v1/partner/auth/me")).status_code == 401
+
+    wrong = await client.post(
+        "/api/v1/partner/auth/login", json={"email": address, "password": "nope-nope-nope"}
+    )
+    assert wrong.status_code == 401
+
+    # Unknown emails get the same answer as known ones.
+    assert (
+        await client.post(
+            "/api/v1/partner/auth/forgot-password", json={"email": "nobody@example.com"}
+        )
+    ).status_code == 204
+    assert (
+        await client.post("/api/v1/partner/auth/forgot-password", json={"email": address})
+    ).status_code == 204
+    token = link_token(email, "reset")
+    reset = await client.post(
+        "/api/v1/partner/auth/reset-password",
+        json={"token": token, "password": "Brand-New-Pass-77"},
+    )
+    assert reset.status_code == 204, reset.text
+    old = await client.post(
+        "/api/v1/partner/auth/login", json={"email": address, "password": PARTNER_PASSWORD}
+    )
+    assert old.status_code == 401
+    new = await client.post(
+        "/api/v1/partner/auth/login", json={"email": address, "password": "Brand-New-Pass-77"}
+    )
+    assert new.status_code == 200
+    assert {m.subject for m in email.sent} >= {
+        "Confirm your email for the TEG Partner Portal",
+        "Reset your TEG Partner Portal password",
+    }
+
+
+async def test_lockout_after_five_failures(client, fakes):
+    _drive, email = fakes
+    address = await new_partner(client, email)
+    client.cookies.clear()
+    for _ in range(5):
+        await client.post(
+            "/api/v1/partner/auth/login", json={"email": address, "password": "wrong-password-x"}
+        )
+    locked = await client.post(
+        "/api/v1/partner/auth/login", json={"email": address, "password": PARTNER_PASSWORD}
+    )
+    assert locked.status_code == 423
+
+
+async def test_application_steps_and_file_checks(client, fakes, programmes):
+    drive, email = fakes
+    await new_partner(client, email)
+    app = (await client.get("/api/v1/partner/application")).json()
+    assert app["editable"] and "Choose Company or Individual." in app["missing"]
+    assert {p["id"] for p in app["programmes"]} >= set(programmes)
+
+    early = await client.post(
+        "/api/v1/partner/uploads",
+        json={
+            "kind": "trade_licence",
+            "file_name": "a.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 10,
+        },
+    )
+    assert early.status_code == 422  # partner type and details first
+
+    bad_phone = await client.put("/api/v1/partner/application", json={"contact_phone": "12"})
+    assert bad_phone.status_code == 422 and bad_phone.json()["code"] == "invalid_phone"
+
+    saved = await client.put(
+        "/api/v1/partner/application",
+        json={**COMPANY, "engagements": {"b2b_collaborator": programmes}},
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["contact_phone"] == "+971501234567"
+    assert body["required_documents"] == ["trade_licence", "signatory_id"]
+    assert any("Trade licence" in m or "trade licence" in m for m in body["missing"])
+
+    wrong_kind = await client.post(
+        "/api/v1/partner/uploads",
+        json={
+            "kind": "id_passport",
+            "file_name": "a.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 10,
+        },
+    )
+    assert wrong_kind.status_code == 422 and wrong_kind.json()["code"] == "invalid_kind"
+    too_big = await client.post(
+        "/api/v1/partner/uploads",
+        json={
+            "kind": "trade_licence",
+            "file_name": "a.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 11 * 1024 * 1024,
+        },
+    )
+    assert too_big.status_code == 422 and too_big.json()["code"] == "file_size"
+
+    fake_pdf = await upload(client, drive, "trade_licence", b"MZ not a pdf at all")
+    assert (
+        fake_pdf["response"].status_code == 422
+        and fake_pdf["response"].json()["code"] == "file_type"
+    )
+
+    first = await upload(client, drive, "trade_licence", PDF)
+    assert first["response"].status_code == 200
+    second = await upload(client, drive, "trade_licence", PDF + b"v2")  # replace before submitting
+    docs = second["response"].json()["documents"]
+    assert [d["id"] for d in docs if d["kind"] == "trade_licence"] == [second["document_id"]]
+
+    # Folders: <Root>/<code> - <name>/ with KYC, Agreements, Clients.
+    names = {name for name, _ in drive.folders.values()}
+    assert {"KYC", "Agreements", "Clients"} <= names
+    assert any(n.startswith("P-") and n.endswith("Acme Advisory LLC") for n in names)
+
+    # The same Drive file can't be claimed twice.
+    reuse = await client.post(
+        "/api/v1/partner/uploads",
+        json={
+            "kind": "signatory_id",
+            "file_name": "b.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": len(PDF),
+        },
+    )
+    claim = await client.post(
+        f"/api/v1/partner/uploads/{reuse.json()['document_id']}/complete",
+        json={"drive_file_id": first["file_id"]},
+    )
+    assert claim.status_code == 422
+
+    not_ready = await client.post(
+        "/api/v1/partner/application/agreements", json={"declaration": True}
+    )
+    assert not_ready.status_code == 422 and not_ready.json()["code"] == "application_incomplete"
+    no_declaration = await client.post(
+        "/api/v1/partner/application/agreements", json={"declaration": False}
+    )
+    assert no_declaration.status_code == 422
+
+    file = await client.get(f"/api/v1/partner/documents/{second['document_id']}/file")
+    assert file.status_code == 200 and file.content == PDF + b"v2"
+
+
+async def test_full_onboarding_review_and_countersign(client, fakes, programmes, make_user):
+    drive, email = fakes
+    admin = await make_user("administrator")
+    pm = await make_user("partnerships_manager")
+    agent = await make_user("agent")
+
+    # Standard rate for programme 1; programme 2 has none ("To be agreed").
+    await staff_sign_in(client, admin)
+    rate = await client.put(
+        "/api/v1/settings/b2b-commissions",
+        json={
+            "program_id": programmes[0],
+            "engagement_type": "b2b_collaborator",
+            "rate_type": "percent",
+            "rate_value": "12.5",
+            "notes": "Payable on approval",
+        },
+    )
+    assert rate.status_code == 200, rate.text
+
+    await new_partner(client, email)
+    await ready_to_generate(client, drive, programmes, both=True)
+    generated = await client.post(
+        "/api/v1/partner/application/agreements", json={"declaration": True}
+    )
+    assert generated.status_code == 200, generated.text
+    app = generated.json()
+    assert app["status"] == "pending_signature"
+    collab, agent_eng = app["engagements"]
+    assert (
+        collab["engagement_type"] == "b2b_collaborator"
+        and agent_eng["engagement_type"] == "submission_agent"
+    )
+    reference = collab["agreement"]["reference"]
+    assert (
+        re.fullmatch(r"TEG-B2B-\d{4}-\d{4}", reference)
+        and agent_eng["agreement"]["reference"] != reference
+    )
+    rows = {c["program_name"]: c for c in collab["agreement"]["commissions"]}
+    assert (
+        rows["Zeta Golden Visa 1"]["rate_type"] == "percent"
+        and rows["Zeta Golden Visa 1"]["rate_value"] == "12.50"
+    )
+    assert rows["Zeta Golden Visa 2"]["rate_type"] is None
+    pdf = await client.get(
+        f"/api/v1/partner/documents/{collab['agreement']['generated_doc_id']}/file"
+    )
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+
+    # Generating again does nothing new; submitting without signed copies is refused.
+    again = await client.post("/api/v1/partner/application/agreements", json={"declaration": True})
+    assert again.json()["engagements"][0]["agreement"]["id"] == collab["agreement"]["id"]
+    early = await client.post("/api/v1/partner/application/submit", json={})
+    assert early.status_code == 422 and early.json()["code"] == "signed_copy_missing"
+
+    # Changing details replaces the unsigned agreement (same reference, version 2).
+    changed = await client.put("/api/v1/partner/application", json={"signatory_name": "Samira Lee"})
+    assert (
+        changed.json()["status"] == "draft"
+        and changed.json()["engagements"][0]["agreement"] is None
+    )
+    submitted = await generate_and_submit(client, drive)
+    assert submitted["status"] == "under_review" and not submitted["editable"]
+    collab = submitted["engagements"][0]
+    assert collab["agreement"]["reference"] == reference and collab["agreement"]["version"] == 2
+    locked = await client.put("/api/v1/partner/application", json={"legal_name": "Other"})
+    assert locked.status_code == 409
+
+    # Staff: only B2B roles see the queue.
+    await staff_sign_in(client, agent)
+    assert (await client.get("/api/v1/b2b/applications")).status_code == 403
+    await staff_sign_in(client, pm)
+    queue = (await client.get("/api/v1/b2b/applications")).json()
+    mine = [r for r in queue if r["reference"] == reference]
+    assert mine and mine[0]["status"] == "under_review"
+    partner_id = mine[0]["partner_id"]
+    assert (
+        await client.put(
+            "/api/v1/settings/b2b-commissions",
+            json={
+                "program_id": programmes[0],
+                "engagement_type": "b2b_collaborator",
+                "rate_type": None,
+            },
+        )
+    ).status_code == 403  # PM can view rates, not change them
+
+    profile = (await client.get(f"/api/v1/b2b/partners/{partner_id}")).json()
+    assert (
+        profile["legal_name"] == "Acme Advisory LLC"
+        and len(profile["engagements"][0]["history"]) == 1
+    )
+    kyc = next(d for d in profile["documents"] if d["kind"] == "trade_licence")
+    download = await client.get(f"/api/v1/b2b/documents/{kyc['id']}/file")
+    assert download.status_code == 200 and download.content == PDF
+
+    # Request changes -> partner fixes (new signed copy) -> resubmits.
+    sent_back = await client.post(
+        f"/api/v1/b2b/agreements/{collab['agreement']['id']}/request-changes",
+        json={"reason": "The signature page is missing."},
+    )
+    assert sent_back.status_code == 204, sent_back.text
+    assert email.sent[-1].subject == "TEG has asked for changes to your application"
+    assert "signature page is missing" in email.sent[-1].text
+
+    client.cookies.clear()
+    login = await client.post(
+        "/api/v1/partner/auth/login", json={"email": email.sent[0].to, "password": PARTNER_PASSWORD}
+    )
+    assert login.status_code == 200
+    app = (await client.get("/api/v1/partner/application")).json()
+    assert (
+        app["status"] == "changes_requested" and app["engagements"][0]["agreement"]["review_note"]
+    )
+    resigned = await upload(
+        client, drive, "agreement_signed", PDF + b"fixed", agreement_id=collab["agreement"]["id"]
+    )
+    assert resigned["response"].status_code == 200
+    assert (await client.post("/api/v1/partner/application/submit", json={})).json()[
+        "status"
+    ] == "under_review"
+
+    # Approve, then countersign -> Active.
+    await staff_sign_in(client, pm)
+    agreement_id = collab["agreement"]["id"]
+    early_cs = await client.post(
+        f"/api/v1/b2b/agreements/{agreement_id}/countersign-upload",
+        json={"file_name": "cs.pdf", "mime_type": "application/pdf", "size_bytes": len(PDF)},
+    )
+    assert early_cs.status_code == 409
+    assert (
+        await client.post(f"/api/v1/b2b/agreements/{agreement_id}/approve", json={"note": "OK"})
+    ).status_code == 204
+    ticket = (
+        await client.post(
+            f"/api/v1/b2b/agreements/{agreement_id}/countersign-upload",
+            json={"file_name": "cs.pdf", "mime_type": "application/pdf", "size_bytes": len(PDF)},
+        )
+    ).json()
+    file = drive.receive("fake-drive://" + ticket["upload_url"].rsplit("/", 1)[1], PDF)
+    done = await client.post(
+        f"/api/v1/b2b/agreements/{agreement_id}/countersigned",
+        json={"document_id": ticket["document_id"], "drive_file_id": file.id},
+    )
+    assert done.status_code == 204, done.text
+    assert email.sent[-1].subject == "Your TEG partnership is active"
+
+    profile = (await client.get(f"/api/v1/b2b/partners/{partner_id}")).json()
+    assert profile["status"] == "active" and profile["approved_at"]
+    assert profile["engagements"][0]["status"] == "active"
+    assert (
+        profile["engagements"][1]["status"] == "under_review"
+    )  # the other agreement is reviewed on its own
+
+    # Suspend needs a reason; reactivate returns to active.
+    assert (
+        await client.post(f"/api/v1/b2b/partners/{partner_id}/suspend", json={})
+    ).status_code == 422
+    suspended = await client.post(
+        f"/api/v1/b2b/partners/{partner_id}/suspend", json={"note": "Compliance check"}
+    )
+    assert suspended.json()["status"] == "suspended"
+    assert (await client.post(f"/api/v1/b2b/partners/{partner_id}/activate", json={})).json()[
+        "status"
+    ] == "active"
+
+    # Reject the second agreement; the partner stays active through the first.
+    second = profile["engagements"][1]["agreement"]["id"]
+    assert (
+        await client.post(f"/api/v1/b2b/agreements/{second}/reject", json={"reason": "Not offered"})
+    ).status_code == 204
+    assert (await client.get(f"/api/v1/b2b/partners/{partner_id}")).json()["status"] == "active"
+
+
+async def test_partners_cannot_reach_each_other(client, fakes, programmes):
+    drive, email = fakes
+    await new_partner(client, email)
+    await ready_to_generate(client, drive, programmes)
+    a = (
+        await client.post("/api/v1/partner/application/agreements", json={"declaration": True})
+    ).json()
+    a_agreement = a["engagements"][0]["agreement"]
+    a_doc = a["documents"][0]["id"]
+
+    await new_partner(client, email)  # partner B
+    assert (await client.get(f"/api/v1/partner/documents/{a_doc}/file")).status_code == 404
+    assert (
+        await client.get(f"/api/v1/partner/documents/{a_agreement['generated_doc_id']}/file")
+    ).status_code == 404
+    steal = await client.post(
+        "/api/v1/partner/uploads",
+        json={
+            "kind": "agreement_signed",
+            "file_name": "x.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 10,
+            "agreement_id": a_agreement["id"],
+        },
+    )
+    assert steal.status_code == 404
+    hijack = await client.post(
+        f"/api/v1/partner/uploads/{a_doc}/complete", json={"drive_file_id": "file-x"}
+    )
+    assert hijack.status_code == 404
+    b = (await client.get("/api/v1/partner/application")).json()
+    assert b["engagements"] == [] and b["documents"] == [] and b["code"] != a["code"]
+    # Partner cookies never open staff pages.
+    assert (await client.get(f"/api/v1/b2b/documents/{a_doc}/file")).status_code == 401
+
+
+async def test_templates_rates_and_settings(client, fakes, programmes, make_user):
+    drive, _email = fakes
+    admin = await make_user("administrator")
+    pm = await make_user("partnerships_manager")
+    await staff_sign_in(client, admin)
+
+    templates = (await client.get("/api/v1/settings/b2b-templates")).json()
+    active = {t["engagement_type"]: t for t in templates if t["is_active"]}
+    assert set(active) == {"b2b_collaborator", "submission_agent"}
+    preview = await client.get(
+        f"/api/v1/settings/b2b-templates/{active['b2b_collaborator']['id']}/preview?partner_type=individual"
+    )
+    assert preview.status_code == 200 and preview.content.startswith(b"%PDF")
+    new = await client.post(
+        "/api/v1/settings/b2b-templates",
+        json={
+            "engagement_type": "b2b_collaborator",
+            "title": "B2B Collaborator Agreement",
+            "clauses": [
+                {"heading": "Parties", "applies": "company", "text": "TEG and {legal_name}."},
+                {"heading": "Term", "text": "One year."},
+            ],
+        },
+    )
+    assert (
+        new.status_code == 200
+        and new.json()["version"] == active["b2b_collaborator"]["version"] + 1
+    )
+    after = (await client.get("/api/v1/settings/b2b-templates")).json()
+    assert [
+        t["version"] for t in after if t["engagement_type"] == "b2b_collaborator" and t["is_active"]
+    ] == [new.json()["version"]]
+
+    fixed_no_currency = await client.put(
+        "/api/v1/settings/b2b-commissions",
+        json={
+            "program_id": programmes[0],
+            "engagement_type": "submission_agent",
+            "rate_type": "fixed",
+            "rate_value": "1500",
+        },
+    )
+    assert fixed_no_currency.status_code == 422
+    fixed = await client.put(
+        "/api/v1/settings/b2b-commissions",
+        json={
+            "program_id": programmes[0],
+            "engagement_type": "submission_agent",
+            "rate_type": "fixed",
+            "rate_value": "1500",
+            "currency": "usd",
+        },
+    )
+    rates = [r for r in fixed.json()["rates"] if r["program_id"] == programmes[0]]
+    assert rates[0]["currency"] == "USD"
+    cleared = await client.put(
+        "/api/v1/settings/b2b-commissions",
+        json={
+            "program_id": programmes[0],
+            "engagement_type": "submission_agent",
+            "rate_type": None,
+        },
+    )
+    assert not [r for r in cleared.json()["rates"] if r["program_id"] == programmes[0]]
+
+    settings = await client.patch("/api/v1/settings/b2b", json={"protection_months": 18})
+    assert settings.status_code == 200 and settings.json()["protection_months"] == 18
+    assert settings.json()["max_file_mb"] == 10
+    check = await client.post("/api/v1/settings/b2b/connection-check", json={})
+    assert check.status_code == 200 and check.json()["drive_ok"] is True
+
+    await staff_sign_in(client, pm)
+    assert (await client.get("/api/v1/settings/b2b-commissions")).status_code == 200
+    assert (await client.get("/api/v1/settings/b2b-templates")).status_code == 403
+    assert (await client.get("/api/v1/settings/b2b")).status_code == 403
