@@ -20,7 +20,7 @@ from app.core.security import (
 from app.models.identity import User, UserSession
 from app.repositories import identity_repository
 from app.repositories.audit_repository import add_audit_log, add_auth_event, diff
-from app.services.access import CurrentUser, load_rights
+from app.services.access import CurrentUser, load_user_rights
 
 INVALID_CREDENTIALS = AppError(
     401, "invalid_credentials", "That username and password don't match. Please try again."
@@ -127,7 +127,7 @@ async def login(
     )
     await session.commit()
     current = CurrentUser(
-        user=user, session=user_session, rights=await load_rights(session, user.role)
+        user=user, session=user_session, rights=await load_user_rights(session, user)
     )
     return current, token
 
@@ -161,7 +161,7 @@ async def authenticate(session: AsyncSession, token: str) -> CurrentUser | None:
         await session.commit()
 
     return CurrentUser(
-        user=user, session=user_session, rights=await load_rights(session, user.role)
+        user=user, session=user_session, rights=await load_user_rights(session, user)
     )
 
 

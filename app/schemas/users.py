@@ -51,6 +51,7 @@ class UserOut(ApiModel):
     is_assignable: bool
     must_change_password: bool
     role: RoleSummary
+    second_role: RoleSummary | None = None
     manager: UserRef | None
     teams: list[UserTeam] = []
     last_login_at: datetime | None
@@ -74,6 +75,9 @@ class UserCreate(BaseModel):
     email: str | None = Field(default=None, pattern=EMAIL_PATTERN, max_length=254)
     phone: str | None = Field(default=None, max_length=40)
     role_id: uuid.UUID
+    second_role_id: uuid.UUID | None = Field(
+        default=None, description="Optional second role; rights of both roles combine."
+    )
     reports_to_user_id: uuid.UUID | None = None
     is_assignable: bool = True
     temporary_password: str = Field(min_length=1, max_length=256)
@@ -88,6 +92,9 @@ class UserUpdate(BaseModel):
     email: str | None = Field(default=None, pattern=EMAIL_PATTERN, max_length=254)
     phone: str | None = Field(default=None, max_length=40)
     role_id: uuid.UUID | None = None
+    second_role_id: uuid.UUID | None = Field(
+        default=None, description="Second role; send null to remove it."
+    )
     reports_to_user_id: uuid.UUID | None = None
     is_assignable: bool | None = None
 

@@ -14,7 +14,7 @@ from app.models.identity import Role, User
 from app.repositories import identity_repository
 from app.repositories.audit_repository import add_audit_log, diff
 from app.schemas.users import UserCreate, UserUpdate
-from app.services.access import CurrentUser, can_manage, visible_user_ids
+from app.services.access import CurrentUser, can_manage, can_manage_user, visible_user_ids
 
 MENU = "users"
 _AUDITED = (
@@ -22,6 +22,7 @@ _AUDITED = (
     "email",
     "phone",
     "role_id",
+    "second_role_id",
     "reports_to_user_id",
     "is_assignable",
     "status",
@@ -54,11 +55,27 @@ async def _role_to_grant(session: AsyncSession, current: CurrentUser, role_id: u
     return role
 
 
+async def _second_role(
+    session: AsyncSession, current: CurrentUser, role: Role, second_role_id: uuid.UUID | None
+) -> Role | None:
+    """Check the second role: optional, never Super Admin, never the same as the main role."""
+    if second_role_id is None:
+        return None
+    if role.key == "super_admin":
+        raise invalid("second_role_not_needed", "A Super Admin already has every right.")
+    if second_role_id == role.id:
+        raise invalid("second_role_same", "The second role must differ from the main role.")
+    second = await _role_to_grant(session, current, second_role_id)
+    if second.key == "super_admin":
+        raise invalid("second_role_super_admin", "Super Admin can only be a main role.")
+    return second
+
+
 async def _check_manager(
     session: AsyncSession,
     current: CurrentUser,
     manager_id: uuid.UUID | None,
-    role: Role,
+    roles: list[Role],
     user_id: uuid.UUID | None,
 ) -> None:
     if manager_id is None:
@@ -68,8 +85,10 @@ async def _check_manager(
     manager = await identity_repository.get_user(session, current.organization_id, manager_id)
     if manager is None or manager.status != "active":
         raise invalid("invalid_manager", "The manager must be an active user.")
-    if manager.role.hierarchy_level <= role.hierarchy_level:
-        raise invalid("invalid_manager", "The manager must have a more senior role than this user.")
+    if manager.hierarchy_level <= max(r.hierarchy_level for r in roles):
+        raise invalid(
+            "invalid_manager", "The manager must have a more senior role than this user's roles."
+        )
 
 
 async def _guard_last_super_admin(session: AsyncSession, user: User) -> None:
@@ -118,12 +137,15 @@ async def create_user(
     Invited tab.
     """
     role = await _role_to_grant(session, current, data.role_id)
-    await _check_manager(session, current, data.reports_to_user_id, role, None)
+    second = await _second_role(session, current, role, data.second_role_id)
+    roles = [role, second] if second else [role]
+    await _check_manager(session, current, data.reports_to_user_id, roles, None)
     _check_password(data.temporary_password, data.username)
 
     user = User(
         organization_id=current.organization_id,
         role_id=role.id,
+        second_role_id=second.id if second else None,
         reports_to_user_id=data.reports_to_user_id,
         username=data.username,
         full_name=data.full_name.strip(),
@@ -161,7 +183,7 @@ async def update_user(
     """Edit a user's details, role or manager."""
     user = await get_visible_user(session, current, user_id)
     is_self = user.id == current.user.id
-    if not is_self and not can_manage(current, user.role):
+    if not is_self and not can_manage_user(current, user):
         raise forbidden("You can only edit people below your own role.")
 
     changes = data.model_dump(exclude_unset=True)
@@ -176,9 +198,23 @@ async def update_user(
         role = new_role
         user.role_id = new_role.id
         user.role = new_role
-    if "reports_to_user_id" in changes or "role_id" in changes:
+    second = user.second_role
+    if "second_role_id" in changes or "role_id" in changes:
+        wanted = changes.get("second_role_id", user.second_role_id)
+        if wanted != user.second_role_id or "role_id" in changes:
+            if is_self:
+                raise forbidden("You can't change your own roles.")
+            if role.key == "super_admin" and "second_role_id" not in changes:
+                wanted = None  # promoting to Super Admin drops the second role
+            if wanted == role.id and "second_role_id" not in changes:
+                wanted = None  # the old second role became the main role
+            second = await _second_role(session, current, role, wanted)
+            user.second_role_id = second.id if second else None
+            user.second_role = second
+    if "reports_to_user_id" in changes or "role_id" in changes or "second_role_id" in changes:
         manager_id = changes.get("reports_to_user_id", user.reports_to_user_id)
-        await _check_manager(session, current, manager_id, role, user.id)
+        roles = [role, second] if second else [role]
+        await _check_manager(session, current, manager_id, roles, user.id)
 
     for field in ("full_name", "email", "phone", "reports_to_user_id", "is_assignable"):
         if field in changes:
@@ -197,7 +233,12 @@ async def update_user(
             actor_user_id=current.user.id,
             entity_type="user",
             entity_id=user.id,
-            action="role_change" if before["role_id"] != after["role_id"] else "update",
+            action=(
+                "role_change"
+                if (before["role_id"], before["second_role_id"])
+                != (after["role_id"], after["second_role_id"])
+                else "update"
+            ),
             changes=diff(before, after),
             request=request,
         )
@@ -217,7 +258,7 @@ async def set_status(
     user = await get_visible_user(session, current, user_id)
     if user.id == current.user.id:
         raise forbidden("You can't change the status of your own account.")
-    if not can_manage(current, user.role):
+    if not can_manage_user(current, user):
         raise forbidden("You can only change people below your own role.")
     if user.status == status:
         return user
@@ -254,7 +295,7 @@ async def reset_password(
     user = await get_visible_user(session, current, user_id)
     if user.id == current.user.id:
         raise forbidden("Use 'Change password' for your own account.")
-    if not can_manage(current, user.role):
+    if not can_manage_user(current, user):
         raise forbidden("You can only reset passwords for people below your own role.")
     _check_password(password, user.username)
 

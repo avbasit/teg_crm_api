@@ -26,7 +26,7 @@ async def list_users(
     if status:
         query = query.where(User.status == status)
     if role_id:
-        query = query.where(User.role_id == role_id)
+        query = query.where(or_(User.role_id == role_id, User.second_role_id == role_id))
     if search:
         pattern = f"%{search.strip()}%"
         query = query.where(

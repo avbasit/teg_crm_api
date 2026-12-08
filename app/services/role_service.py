@@ -19,15 +19,19 @@ _FLAG = {action: f"can_{action}" for action in ACTIONS}
 async def list_roles(session: AsyncSession, current: CurrentUser) -> list[RoleOut]:
     """Roles, most senior first, with user counts (archived users excluded)."""
     roles = await identity_repository.list_roles(session, current.organization_id)
-    counts = dict(
-        (
-            await session.execute(
-                select(User.role_id, func.count())
-                .where(User.organization_id == current.organization_id, User.status != "archived")
-                .group_by(User.role_id)
+    counts: dict[uuid.UUID, int] = {}
+    for column in (User.role_id, User.second_role_id):
+        rows = await session.execute(
+            select(column, func.count())
+            .where(
+                User.organization_id == current.organization_id,
+                User.status != "archived",
+                column.is_not(None),
             )
-        ).all()
-    )
+            .group_by(column)
+        )
+        for role_id, count in rows.all():
+            counts[role_id] = counts.get(role_id, 0) + count
     return [
         RoleOut.model_validate(role).model_copy(update={"user_count": counts.get(role.id, 0)})
         for role in roles

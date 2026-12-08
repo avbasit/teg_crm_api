@@ -50,6 +50,7 @@ class MeUser(ApiModel):
     avatar_url: str | None
     must_change_password: bool
     role: RoleSummary
+    second_role: RoleSummary | None = None
 
 
 class MenuRightsOut(BaseModel):

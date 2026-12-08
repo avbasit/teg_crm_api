@@ -49,7 +49,7 @@ from app.schemas.leads import (
 )
 from app.schemas.users import UserRef
 from app.services import intake_service
-from app.services.access import CurrentUser, load_rights, visible_user_ids
+from app.services.access import CurrentUser, load_user_rights, visible_user_ids
 
 MENU = "leads.all"
 CONTACT_TYPES = {"call", "meeting"}  # decision: only these count as contact
@@ -563,7 +563,7 @@ async def _works_partner_leads(session: AsyncSession, user_id: uuid.UUID) -> boo
     user = await session.get(User, user_id)
     if user is None:
         return False
-    rights = await load_rights(session, user.role)
+    rights = await load_user_rights(session, user)
     return bool(rights.get(PARTNER_MENU) and rights[PARTNER_MENU].allows("view"))
 
 

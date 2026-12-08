@@ -53,6 +53,11 @@ class CurrentUser:
         """Whether the user is a Super Admin (manages everyone, edits permissions)."""
         return self.user.role.key == "super_admin"
 
+    @property
+    def hierarchy_level(self) -> int:
+        """The more senior of the user's roles."""
+        return self.user.hierarchy_level
+
     def can(self, menu_key: str, action: Action) -> bool:
         """Whether the user may perform ``action`` on ``menu_key``."""
         rights = self.rights.get(menu_key)
@@ -81,6 +86,40 @@ async def load_rights(session: AsyncSession, role: Role) -> dict[str, MenuRights
     }
 
 
+SCOPE_ORDER = ("own", "team", "subtree", "all")
+
+
+def _wider(a: str, b: str) -> str:
+    return a if SCOPE_ORDER.index(a) >= SCOPE_ORDER.index(b) else b
+
+
+def merge_rights(*sets: dict[str, MenuRights]) -> dict[str, MenuRights]:
+    """Combine the rights of several roles: an action is allowed if any role allows it.
+
+    The data scope is the widest among the roles that grant anything on that menu.
+    """
+    merged: dict[str, MenuRights] = {}
+    for rights in sets:
+        for key, new in rights.items():
+            if not any(new.allows(a) for a in ACTIONS):
+                merged.setdefault(key, new)
+                continue
+            old = merged.get(key)
+            if old is None or not any(old.allows(a) for a in ACTIONS):
+                merged[key] = new
+                continue
+            merged[key] = MenuRights(
+                **{a: old.allows(a) or new.allows(a) for a in ACTIONS},
+                data_scope=_wider(old.data_scope, new.data_scope),
+            )
+    return merged
+
+
+async def load_user_rights(session: AsyncSession, user: User) -> dict[str, MenuRights]:
+    """Effective rights of a user: their role, plus their second role if they have one."""
+    return merge_rights(*[await load_rights(session, role) for role in user.roles])
+
+
 async def visible_user_ids(
     session: AsyncSession, current: CurrentUser, menu_key: str
 ) -> set[uuid.UUID] | None:
@@ -97,7 +136,12 @@ async def visible_user_ids(
 
 def can_manage(actor: CurrentUser, target_role: Role) -> bool:
     """Hierarchy rule: manage only users whose role is below yours (Super Admin: everyone)."""
-    return actor.is_super_admin or target_role.hierarchy_level < actor.role.hierarchy_level
+    return actor.is_super_admin or target_role.hierarchy_level < actor.hierarchy_level
+
+
+def can_manage_user(actor: CurrentUser, target: User) -> bool:
+    """Hierarchy rule for a person: every role they hold must be below yours."""
+    return actor.is_super_admin or target.hierarchy_level < actor.hierarchy_level
 
 
 def build_menu_tree(menus: list[AppMenu], current: CurrentUser) -> list[dict[str, object]]:

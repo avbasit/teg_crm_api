@@ -96,7 +96,23 @@ class User(UuidPrimaryKeyMixin, TimestampMixin, Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notification_state: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
 
-    role: Mapped[Role] = relationship(lazy="joined")
+    second_role_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("roles.id")
+    )
+
+    role: Mapped[Role] = relationship(lazy="joined", foreign_keys=[role_id])
+    second_role: Mapped[Role | None] = relationship(lazy="joined", foreign_keys=[second_role_id])
+
+    @property
+    def roles(self) -> list[Role]:
+        """The main role, then the second role if any."""
+        return [self.role, self.second_role] if self.second_role else [self.role]
+
+    @property
+    def hierarchy_level(self) -> int:
+        """The more senior of the user's roles (used for who may manage whom)."""
+        return max(r.hierarchy_level for r in self.roles)
+
     manager: Mapped["User | None"] = relationship(
         remote_side="User.id", lazy="joined", join_depth=1
     )
