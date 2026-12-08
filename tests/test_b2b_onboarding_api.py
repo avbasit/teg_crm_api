@@ -705,3 +705,39 @@ async def test_programmes_not_offered_to_partners_are_hidden(client, fakes, prog
         "/api/v1/partner/application", json={"engagements": {"b2b_collaborator": [programmes[1]]}}
     )
     assert refused.status_code == 422 and refused.json()["code"] == "invalid_programme"
+
+
+async def test_teg_templates_are_used_for_new_agreements(client, fakes, programmes, make_user):
+    """TEG's own wording (migration 0016) is the active version of both templates."""
+    drive, email = fakes
+    admin = await make_user("administrator")
+    await staff_sign_in(client, admin)
+    templates = (await client.get("/api/v1/settings/b2b-templates")).json()
+    active = {t["engagement_type"]: t for t in templates if t["is_active"]}
+    assert active["b2b_collaborator"]["title"] == "B2B COLLABORATOR AGREEMENT"
+    assert active["submission_agent"]["title"] == "SUBMISSION AGENT AGREEMENT"
+    headings = [c["heading"] for c in active["submission_agent"]["clauses"]]
+    assert (
+        "10. GOVERNING LAW AND DISPUTE RESOLUTION" in headings
+        and "2.3 Client Contact Restriction" in headings
+    )
+    applies = {c["applies"] for c in active["b2b_collaborator"]["clauses"]}
+    assert applies == {"always", "company", "individual"}
+    for partner_type in ("company", "individual"):
+        preview = await client.get(
+            f"/api/v1/settings/b2b-templates/{active['submission_agent']['id']}/preview",
+            params={"partner_type": partner_type},
+        )
+        assert preview.status_code == 200 and preview.content.startswith(b"%PDF")
+
+    # A partner's agreement is generated from it, with their name and address filled in.
+    await new_partner(client, email)
+    await ready_to_generate(client, drive, programmes, both=True)
+    generated = await client.post(
+        "/api/v1/partner/application/agreements", json={"declaration": True}
+    )
+    assert generated.status_code == 200, generated.text
+    for engagement in generated.json()["engagements"]:
+        doc = engagement["agreement"]["generated_doc_id"]
+        pdf = await client.get(f"/api/v1/partner/documents/{doc}/file")
+        assert pdf.status_code == 200 and len(pdf.content) > 8000

@@ -710,8 +710,9 @@ async def new_template_version(
     for clause in clauses:
         text = str(clause.get("text") or "").strip()
         applies = clause.get("applies") or "always"
-        if not text:
-            raise invalid("clause_empty", "Every clause needs text.")
+        heading = str(clause.get("heading") or "").strip()
+        if not text and not heading:
+            raise invalid("clause_empty", "Every clause needs a heading or text.")
         if applies not in agreement_pdf.APPLIES:
             raise invalid("invalid_applies", "A clause applies to always, company or individual.")
         cleaned.append(
@@ -792,6 +793,7 @@ async def preview_template(
             version=0,
             generated_on=_now().date(),
             engagement_label=ENGAGEMENT_LABEL[template.engagement_type],
+            engagement_type=template.engagement_type,
             partner_type="company" if company else "individual",
             fields=fields,
             clauses=template.clauses,

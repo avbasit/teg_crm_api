@@ -777,6 +777,7 @@ async def generate_agreements(
                 version=version,
                 generated_on=_today(org),
                 engagement_label=ENGAGEMENT_LABEL[engagement.engagement_type],
+                engagement_type=engagement.engagement_type,
                 partner_type=partner.partner_type or "company",
                 fields=partner_fields(partner, chosen, reference, now),
                 clauses=template.clauses,

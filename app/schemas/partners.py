@@ -327,7 +327,7 @@ class ClauseIn(BaseModel):
 
     heading: str | None = Field(default=None, max_length=200)
     applies: Literal["always", "company", "individual"] = "always"
-    text: str = Field(min_length=1, max_length=10000)
+    text: str = Field(default="", max_length=10000, description="Can be empty for a heading only.")
 
 
 class TemplateIn(BaseModel):
