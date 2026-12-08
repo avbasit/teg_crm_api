@@ -55,21 +55,21 @@ PARTY = {"b2b_collaborator": "Collaborator", "submission_agent": "Partner"}
 ANNEX_INTRO = {
     "b2b_collaborator": (
         "This Annex forms an integral part of the Agreement (Section 7). It sets out, for each "
-        "programme, the referral fee payable to the Collaborator for clients closed under the "
-        "Agreement. Referral fees are payable only on client payments actually received and "
-        "cleared by the Principal, as set out in Section 7. This Annex applies until replaced "
-        "by a revised Annex 1 issued under Section 7.4."
+        "programme, the commission (referral fee) payable to the Collaborator for clients "
+        "closed under the Agreement, and the professional / processing fee. Referral fees are "
+        "payable only on client payments actually received and cleared by the Principal, as "
+        "set out in Section 7. This Annex applies until replaced by a revised Annex 1 issued "
+        "under Section 7.4."
     ),
     "submission_agent": (
         "This Annex forms an integral part of the Agreement (Section 7). It sets out, for each "
-        "programme, the fee terms for cases registered under the Agreement: the service fees "
-        "payable to the Principal and any referral fee payable to the Partner, as stated in "
-        "each row. This Annex applies until replaced by a revised Annex 1 issued under "
+        "programme, the commission (referral fee) payable to the Partner and the professional / "
+        "processing fee (the service fees payable to the Principal) for cases registered under "
+        "the Agreement. This Annex applies until replaced by a revised Annex 1 issued under "
         "Section 7.4."
     ),
 }
 WITNESS_BLOCK = 200  # points: the closing sentence plus the signature table
-RATE_COLUMN = {"b2b_collaborator": "Referral fee", "submission_agent": "Fee terms"}
 INK = colors.HexColor("#1f2937")
 MUTED = colors.HexColor("#6b7280")
 RULE = colors.HexColor("#d1d5db")
@@ -85,15 +85,36 @@ class AnnexRow:
     rate_value: Decimal | None
     currency: str | None
     notes: str | None
+    fee_rate_type: str | None = None
+    fee_rate_value: Decimal | None = None
+    fee_currency: str | None = None
+    fee_notes: str | None = None
+
+    @staticmethod
+    def text(rate_type: str | None, value: Decimal | None, currency: str | None) -> str:
+        """``12.5%``, ``USD 1,500.00`` or ``To be agreed``."""
+        if rate_type is None or value is None:
+            return "To be agreed"
+        if rate_type == "percent":
+            return f"{Decimal(value).normalize():f}%"
+        return f"{currency or ''} {Decimal(value):,.2f}".strip()
 
     @property
     def rate_text(self) -> str:
-        """``12.5%``, ``USD 1,500.00`` or ``To be agreed``."""
-        if self.rate_type is None or self.rate_value is None:
-            return "To be agreed"
-        if self.rate_type == "percent":
-            return f"{self.rate_value.normalize():f}%"
-        return f"{self.currency or ''} {self.rate_value:,.2f}".strip()
+        """The commission."""
+        return self.text(self.rate_type, self.rate_value, self.currency)
+
+    @property
+    def fee_text(self) -> str:
+        """The professional / processing fee."""
+        return self.text(self.fee_rate_type, self.fee_rate_value, self.fee_currency)
+
+    @property
+    def notes_text(self) -> str:
+        """Both notes, labelled when there are two."""
+        if self.notes and self.fee_notes:
+            return f"Commission: {self.notes}\nFee: {self.fee_notes}"
+        return self.notes or (f"Fee: {self.fee_notes}" if self.fee_notes else "")
 
 
 @dataclass
@@ -293,15 +314,26 @@ def _annex(data: AgreementData, s: dict[str, ParagraphStyle]) -> list[Any]:
         _p(intro, s["body"]),
         Spacer(1, 6),
     ]
-    rate_column = RATE_COLUMN.get(data.engagement_type, "Commission")
-    rows = [[_p("Programme", s["cellb"]), _p(rate_column, s["cellb"]), _p("Notes", s["cellb"])]]
+    rows = [
+        [
+            _p("Programme", s["cellb"]),
+            _p("Commission", s["cellb"]),
+            _p("Professional / processing fee", s["cellb"]),
+            _p("Notes", s["cellb"]),
+        ]
+    ]
     rows += [
-        [_p(r.program_name, s["cell"]), _p(r.rate_text, s["cell"]), _p(r.notes or "", s["cell"])]
+        [
+            _p(r.program_name, s["cell"]),
+            _p(r.rate_text, s["cell"]),
+            _p(r.fee_text, s["cell"]),
+            _p(r.notes_text, s["cell"]),
+        ]
         for r in data.annex
     ]
     if len(rows) == 1:
-        rows.append([_p("No programmes selected", s["cell"]), _p("", s["cell"]), _p("", s["cell"])])
-    table = Table(rows, colWidths=[62 * mm, 38 * mm, None], repeatRows=1)
+        rows.append([_p("No programmes selected", s["cell"])] + [_p("", s["cell"])] * 3)
+    table = Table(rows, colWidths=[52 * mm, 30 * mm, 38 * mm, None], repeatRows=1)
     table.setStyle(
         TableStyle(
             [

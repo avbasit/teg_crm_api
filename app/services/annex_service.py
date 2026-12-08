@@ -9,7 +9,6 @@ agreement, and takes effect when countersigned; the previous version is supersed
 import hashlib
 import uuid
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 
 from fastapi import Request
@@ -71,6 +70,10 @@ def _row_out(row: AgreementCommission) -> dict[str, Any]:
         "rate_value": row.rate_value,
         "currency": row.currency,
         "notes": row.notes,
+        "fee_rate_type": row.fee_rate_type,
+        "fee_rate_value": row.fee_rate_value,
+        "fee_currency": row.fee_currency,
+        "fee_notes": row.fee_notes,
     }
 
 
@@ -182,17 +185,8 @@ async def _issue(
     assert org is not None and template is not None
     rows = []
     for program in sorted(programmes, key=lambda p: p.name.lower()):
-        rate = await partner_service._rate_for(
-            session, partner, program.id, engagement.engagement_type
-        )  # noqa: SLF001
         rows.append(
-            agreement_pdf.AnnexRow(
-                program.name,
-                rate.rate_type if rate else None,
-                rate.rate_value if rate else None,
-                rate.currency if rate else None,
-                rate.notes if rate else None,
-            )
+            await partner_service.annex_row(session, partner, program, engagement.engagement_type)
         )
     now = _now()
     pdf = agreement_pdf.render(
@@ -243,17 +237,7 @@ async def _issue(
     session.add(annex)
     await session.flush()
     for program, row in zip(sorted(programmes, key=lambda p: p.name.lower()), rows, strict=True):
-        session.add(
-            AgreementCommission(
-                annex_id=annex.id,
-                program_id=program.id,
-                program_name=program.name,
-                rate_type=row.rate_type,
-                rate_value=Decimal(row.rate_value) if row.rate_value is not None else None,
-                currency=row.currency,
-                notes=row.notes,
-            )
-        )
+        session.add(partner_service.frozen_row(annex.id, program, row))
     return annex
 
 

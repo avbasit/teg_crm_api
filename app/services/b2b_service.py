@@ -718,6 +718,10 @@ class RateIn:
     rate_value: Decimal | None
     currency: str | None
     notes: str | None
+    component: str = "commission"
+
+
+COMPONENTS = ("commission", "professional_fee")
 
 
 async def rates(
@@ -749,6 +753,8 @@ async def set_rate(
     """
     if body.engagement_type not in ENGAGEMENT_TYPES:
         raise invalid("invalid_engagement", "Unknown engagement type.")
+    if body.component not in COMPONENTS:
+        raise invalid("invalid_component", "Choose commission or professional/processing fee.")
     program = await session.scalar(
         select(Program).where(
             Program.id == body.program_id, Program.organization_id == current.organization_id
@@ -774,6 +780,7 @@ async def set_rate(
             CommissionRate.organization_id == current.organization_id,
             CommissionRate.program_id == body.program_id,
             CommissionRate.engagement_type == body.engagement_type,
+            CommissionRate.component == body.component,
             CommissionRate.is_active.is_(True),
             CommissionRate.partner_id == partner_id
             if partner_id
@@ -797,6 +804,7 @@ async def set_rate(
                 partner_id=partner_id,
                 program_id=body.program_id,
                 engagement_type=body.engagement_type,
+                component=body.component,
                 rate_type=body.rate_type,
                 rate_value=body.rate_value,
                 currency=body.currency.strip().upper()
@@ -820,6 +828,7 @@ async def set_rate(
         "partner_rate_set" if partner_id else "standard_rate_set",
         program=[None, program.name],
         engagement=[None, body.engagement_type],
+        component=[None, body.component],
         rate=[before, after],
     )
     await session.commit()

@@ -709,14 +709,20 @@ async def complete_partner_upload(
 
 
 async def _rate_for(
-    session: AsyncSession, partner: Partner, program_id: uuid.UUID, engagement_type: str
+    session: AsyncSession,
+    partner: Partner,
+    program_id: uuid.UUID,
+    engagement_type: str,
+    component: str = "commission",
 ) -> CommissionRate | None:
+    """The partner's own rate if set, otherwise the standard one (or none: to be agreed)."""
     rows = (
         await session.scalars(
             select(CommissionRate).where(
                 CommissionRate.organization_id == partner.organization_id,
                 CommissionRate.program_id == program_id,
                 CommissionRate.engagement_type == engagement_type,
+                CommissionRate.component == component,
                 CommissionRate.is_active.is_(True),
                 (CommissionRate.partner_id == partner.id) | CommissionRate.partner_id.is_(None),
             )
@@ -724,6 +730,44 @@ async def _rate_for(
     ).all()
     own = [r for r in rows if r.partner_id is not None]
     return (own or rows or [None])[0]
+
+
+async def annex_row(
+    session: AsyncSession, partner: Partner, program: Program, engagement_type: str
+) -> agreement_pdf.AnnexRow:
+    """One programme's Annex 1 row: its commission and its professional/processing fee."""
+    commission = await _rate_for(session, partner, program.id, engagement_type, "commission")
+    fee = await _rate_for(session, partner, program.id, engagement_type, "professional_fee")
+    return agreement_pdf.AnnexRow(
+        program.name,
+        commission.rate_type if commission else None,
+        commission.rate_value if commission else None,
+        commission.currency if commission else None,
+        commission.notes if commission else None,
+        fee_rate_type=fee.rate_type if fee else None,
+        fee_rate_value=fee.rate_value if fee else None,
+        fee_currency=fee.currency if fee else None,
+        fee_notes=fee.notes if fee else None,
+    )
+
+
+def frozen_row(
+    annex_id: uuid.UUID, program: Program, row: agreement_pdf.AnnexRow
+) -> AgreementCommission:
+    """The Annex 1 row as stored (it never changes afterwards)."""
+    return AgreementCommission(
+        annex_id=annex_id,
+        program_id=program.id,
+        program_name=program.name,
+        rate_type=row.rate_type,
+        rate_value=Decimal(row.rate_value) if row.rate_value is not None else None,
+        currency=row.currency,
+        notes=row.notes,
+        fee_rate_type=row.fee_rate_type,
+        fee_rate_value=Decimal(row.fee_rate_value) if row.fee_rate_value is not None else None,
+        fee_currency=row.fee_currency,
+        fee_notes=row.fee_notes,
+    )
 
 
 def partner_fields(
@@ -797,16 +841,7 @@ async def generate_agreements(
         chosen = programmes[engagement.id]
         rows = []
         for program in chosen:
-            rate = await _rate_for(session, partner, program.id, engagement.engagement_type)
-            rows.append(
-                agreement_pdf.AnnexRow(
-                    program.name,
-                    rate.rate_type if rate else None,
-                    rate.rate_value if rate else None,
-                    rate.currency if rate else None,
-                    rate.notes if rate else None,
-                )
-            )
+            rows.append(await annex_row(session, partner, program, engagement.engagement_type))
         pdf = agreement_pdf.render(
             agreement_pdf.AgreementData(
                 title=template.title,
@@ -866,17 +901,7 @@ async def generate_agreements(
         session.add(annex)
         await session.flush()
         for program, row in zip(chosen, rows, strict=True):
-            session.add(
-                AgreementCommission(
-                    annex_id=annex.id,
-                    program_id=program.id,
-                    program_name=program.name,
-                    rate_type=row.rate_type,
-                    rate_value=Decimal(row.rate_value) if row.rate_value is not None else None,
-                    currency=row.currency,
-                    notes=row.notes,
-                )
-            )
+            session.add(frozen_row(annex.id, program, row))
         engagement.status = "pending_signature"
         generated += 1
     partner.declaration_at = _now()

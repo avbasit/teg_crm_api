@@ -116,13 +116,17 @@ class DocumentOut(ApiModel):
 
 
 class CommissionRow(BaseModel):
-    """One Annex 1 row."""
+    """One Annex 1 row: the commission and the professional / processing fee."""
 
     program_name: str
     rate_type: str | None
     rate_value: Decimal | None
     currency: str | None
     notes: str | None
+    fee_rate_type: str | None = None
+    fee_rate_value: Decimal | None = None
+    fee_currency: str | None = None
+    fee_notes: str | None = None
 
 
 class AgreementOut(BaseModel):
@@ -262,11 +266,15 @@ class PartnerPage(BaseModel):
     total: int
 
 
+Component = Literal["commission", "professional_fee"]
+
+
 class RateOut(BaseModel):
-    """A commission rate."""
+    """A rate: commission, or professional / processing fee."""
 
     program_id: uuid.UUID
     engagement_type: EngagementType
+    component: Component = "commission"
     rate_type: Literal["percent", "fixed"]
     rate_value: Decimal
     currency: str | None
@@ -326,6 +334,9 @@ class RateIn(BaseModel):
 
     program_id: uuid.UUID
     engagement_type: EngagementType
+    component: Component = Field(
+        default="commission", description="commission, or professional_fee (processing fee)."
+    )
     rate_type: Literal["percent", "fixed"] | None
     rate_value: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     currency: str | None = Field(default=None, pattern=r"^[A-Za-z]{3}$")
@@ -611,14 +622,8 @@ class PartnerDashboard(BaseModel):
     recent: list[DashboardUpdate]
 
 
-class AnnexRowOut(BaseModel):
+class AnnexRowOut(CommissionRow):
     """One programme in an Annex 1 version."""
-
-    program_name: str
-    rate_type: str | None
-    rate_value: Decimal | None
-    currency: str | None
-    notes: str | None
 
 
 class AnnexOut(BaseModel):

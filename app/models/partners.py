@@ -241,6 +241,8 @@ class CommissionRate(UuidPrimaryKeyMixin, TimestampMixin, Base):
     )
     program_id: Mapped[uuid.UUID] = _fk("programs.id")
     engagement_type: Mapped[str] = mapped_column(Text)
+    component: Mapped[str] = mapped_column(Text, default="commission")
+    """commission, or professional_fee (Professional Fee / Processing Fee)."""
     rate_type: Mapped[str] = mapped_column(Text)
     rate_value: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     currency: Mapped[str | None] = mapped_column(String(3))
@@ -263,6 +265,10 @@ class AgreementCommission(UuidPrimaryKeyMixin, TimestampMixin, Base):
     rate_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     currency: Mapped[str | None] = mapped_column(String(3))
     notes: Mapped[str | None] = mapped_column(Text)
+    fee_rate_type: Mapped[str | None] = mapped_column(Text)
+    fee_rate_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    fee_currency: Mapped[str | None] = mapped_column(String(3))
+    fee_notes: Mapped[str | None] = mapped_column(Text)
 
 
 class PartnerClientRegistration(UuidPrimaryKeyMixin, TimestampMixin, Base):

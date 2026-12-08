@@ -779,3 +779,38 @@ async def test_termination_closes_unsigned_agreements(client, fakes, programmes,
         "size_bytes": 100, "agreement_id": agreement_id,
     })  # fmt: skip
     assert late.status_code == 409
+
+
+async def test_commission_and_professional_fee_in_annex(client, fakes, programmes, make_user):
+    """Each programme and engagement has a commission and a professional/processing fee."""
+    drive, email = fakes
+    await staff_sign_in(client, await make_user("administrator"))
+    base = {"program_id": programmes[0], "engagement_type": "b2b_collaborator"}
+    commission = await client.put(
+        "/api/v1/settings/b2b-commissions",
+        json={**base, "component": "commission", "rate_type": "percent", "rate_value": "10"},
+    )
+    assert commission.status_code == 200, commission.text
+    fee = await client.put(
+        "/api/v1/settings/b2b-commissions",
+        json={**base, "component": "professional_fee", "rate_type": "fixed", "rate_value": "2000",
+              "currency": "USD", "notes": "Payable at signing"},
+    )  # fmt: skip
+    rates = [r for r in fee.json()["rates"] if r["program_id"] == programmes[0]]
+    assert {(r["component"], r["rate_type"]) for r in rates} == {
+        ("commission", "percent"),
+        ("professional_fee", "fixed"),
+    }
+
+    await new_partner(client, email)
+    await ready_to_generate(client, drive, programmes)
+    generated = (
+        await client.post("/api/v1/partner/application/agreements", json={"declaration": True})
+    ).json()
+    rows = {c["program_name"]: c for c in generated["engagements"][0]["agreement"]["commissions"]}
+    first = rows["Zeta Golden Visa 1"]
+    assert first["rate_type"] == "percent" and first["rate_value"] == "10.00"
+    assert first["fee_rate_type"] == "fixed" and first["fee_rate_value"] == "2000.00"
+    assert first["fee_currency"] == "USD" and first["fee_notes"] == "Payable at signing"
+    second = rows["Zeta Golden Visa 2"]
+    assert second["rate_type"] is None and second["fee_rate_type"] is None  # to be agreed
