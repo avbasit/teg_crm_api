@@ -8,7 +8,9 @@ else has to change when leads arrive:
 - **task:** one of your open tasks has reached its due time (due now, or overdue);
 - **unassigned:** for people who can see the Unassigned list, a lead waiting there;
 - **compliance:** a Business Formation renewal / CT / VAT reminder released for you
-  (renewal, CT and VAT tasks don't also raise a "task due" item).
+  (renewal, CT and VAT tasks don't also raise a "task due" item);
+- **b2b:** for B2B staff, a signed agreement or Annex 1 amendment to review, a duplicate
+  claim to decide, or a document a partner uploaded.
 
 Only the last 7 days count, so imported Jaldi history doesn't flood anyone. Each user's
 read state is ``users.notification_state`` = ``{"read_at": iso, "read": [keys]}``:
@@ -28,7 +30,7 @@ from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 from app.services.lead_service import partner_filter
 
-Kind = Literal["assigned", "duplicate", "task", "unassigned", "compliance"]
+Kind = Literal["assigned", "duplicate", "task", "unassigned", "compliance", "b2b"]
 WINDOW = timedelta(days=7)
 LIMIT = 30
 MAX_READ_KEYS = 300
@@ -52,9 +54,10 @@ class Item:
     title: str
     body: str
     at: datetime
-    lead_id: uuid.UUID
+    lead_id: uuid.UUID | None = None
     task_id: uuid.UUID | None = None
     unread: bool = True
+    link: str | None = None
 
 
 def _read_state(current: CurrentUser) -> tuple[datetime | None, set[str]]:
@@ -82,7 +85,7 @@ async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[I
             Lead.id,
             Lead.full_name,
             Campaign.name,
-        )  # fmt: skip
+        )
         .join(Lead, Lead.id == LeadAssignment.lead_id)
         .outerjoin(Campaign, Campaign.id == Lead.campaign_id)
         .where(
@@ -187,11 +190,13 @@ async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[I
                         f" · owner {row.lead.owner.full_name}"
                         if row.reminder.phase == "escalated" and row.lead.owner
                         else ""
-                    ),  # fmt: skip
+                    ),
                     at=row.reminder.released_at or now,
                     lead_id=row.lead.id,
                 )
             )
+
+    items += await _b2b_items(session, current, since)
 
     read_at, read_keys = _read_state(current)
     for item in items:
@@ -210,3 +215,129 @@ async def mark_read(session: AsyncSession, current: CurrentUser, keys: list[str]
         state = {"read_at": read_at.isoformat() if read_at else None, "read": merged}
     current.user.notification_state = state
     await session.commit()
+
+
+async def _b2b_items(session: AsyncSession, current: CurrentUser, since: datetime) -> list[Item]:
+    """B2B work waiting for staff with the matching rights (last 7 days)."""
+    from app.models.partners import (
+        AgreementAnnex,
+        Partner,
+        PartnerAgreement,
+        PartnerClientRegistration,
+        PartnerDocumentRequest,
+        PartnerEngagement,
+    )
+
+    items: list[Item] = []
+    org = current.organization_id
+    if current.can("b2b.applications", "view"):
+        rows = await session.execute(
+            select(
+                PartnerAgreement.id,
+                PartnerAgreement.reference,
+                PartnerAgreement.updated_at,
+                Partner.legal_name,
+            )
+            .join(PartnerEngagement, PartnerEngagement.id == PartnerAgreement.engagement_id)
+            .join(Partner, Partner.id == PartnerEngagement.partner_id)
+            .where(
+                Partner.organization_id == org,
+                PartnerAgreement.status == "under_review",
+                PartnerAgreement.updated_at >= since,
+            )
+        )
+        for agreement_id, reference, at, name in rows.all():
+            items.append(
+                Item(
+                    key=f"b:ag:{agreement_id}:{at.timestamp():.0f}",
+                    kind="b2b",
+                    title="Signed agreement to review",
+                    body=f"{name or 'Partner'} · {reference}",
+                    at=at,
+                    link="/b2b/applications",
+                )
+            )
+        rows = await session.execute(
+            select(
+                AgreementAnnex.id,
+                AgreementAnnex.version,
+                AgreementAnnex.updated_at,
+                PartnerAgreement.reference,
+                Partner.legal_name,
+            )
+            .join(PartnerAgreement, PartnerAgreement.id == AgreementAnnex.agreement_id)
+            .join(PartnerEngagement, PartnerEngagement.id == PartnerAgreement.engagement_id)
+            .join(Partner, Partner.id == PartnerEngagement.partner_id)
+            .where(
+                Partner.organization_id == org,
+                AgreementAnnex.version > 1,
+                AgreementAnnex.status == "under_review",
+                AgreementAnnex.updated_at >= since,
+            )
+        )
+        for annex_id, version, at, reference, name in rows.all():
+            items.append(
+                Item(
+                    key=f"b:ax:{annex_id}:{at.timestamp():.0f}",
+                    kind="b2b",
+                    title="Signed Annex 1 amendment to review",
+                    body=f"{name or 'Partner'} · {reference} · version {version}",
+                    at=at,
+                    link="/b2b/applications",
+                )
+            )
+    if current.can("b2b.duplicates", "view"):
+        rows = await session.execute(
+            select(
+                PartnerClientRegistration.id,
+                PartnerClientRegistration.client_name,
+                PartnerClientRegistration.registered_at,
+                Partner.legal_name,
+            )
+            .join(Partner, Partner.id == PartnerClientRegistration.partner_id)
+            .where(
+                PartnerClientRegistration.organization_id == org,
+                PartnerClientRegistration.outcome != "attributed",
+                PartnerClientRegistration.resolution.is_(None),
+                PartnerClientRegistration.registered_at >= since,
+            )
+        )
+        for claim_id, client, at, name in rows.all():
+            items.append(
+                Item(
+                    key=f"b:cl:{claim_id}",
+                    kind="b2b",
+                    title="Duplicate claim to decide",
+                    body=f"{client} · claimed by {name or 'a partner'}",
+                    at=at,
+                    link="/b2b/duplicates",
+                )
+            )
+    if current.can("b2b.clients", "view"):
+        rows = await session.execute(
+            select(
+                PartnerDocumentRequest.id,
+                PartnerDocumentRequest.title,
+                PartnerDocumentRequest.fulfilled_at,
+                PartnerDocumentRequest.lead_id,
+                Lead.full_name,
+            )
+            .join(Lead, Lead.id == PartnerDocumentRequest.lead_id)
+            .where(
+                PartnerDocumentRequest.organization_id == org,
+                PartnerDocumentRequest.status == "fulfilled",
+                PartnerDocumentRequest.fulfilled_at >= since,
+            )
+        )
+        for request_id, title, at, lead_id, client in rows.all():
+            items.append(
+                Item(
+                    key=f"b:doc:{request_id}",
+                    kind="b2b",
+                    title="Partner uploaded a document",
+                    body=f"{title} · {client}",
+                    at=at,
+                    lead_id=lead_id,
+                )
+            )
+    return items

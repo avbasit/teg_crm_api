@@ -317,6 +317,7 @@ async def partner_clients(session: AsyncSession, context: PartnerContext) -> lis
                 Program.name,
                 PartnerEngagement.engagement_type,
                 Lead.partner_id,
+                Lead.partner_milestone,
             )
             .join(Program, Program.id == PartnerClientRegistration.program_id)
             .join(
@@ -337,13 +338,14 @@ async def partner_clients(session: AsyncSession, context: PartnerContext) -> lis
             "programme": programme,
             "engagement_type": engagement_type,
             "registered_at": reg.registered_at,
+            "milestone": milestone if lead_partner == context.partner_id else None,
             "status": "registered"
             if lead_partner == context.partner_id
             else "released"
             if reg.outcome == "attributed" and lead_partner is None
             else ALREADY_REGISTERED,
         }
-        for reg, programme, engagement_type, lead_partner in rows
+        for reg, programme, engagement_type, lead_partner, milestone in rows
     ]
 
 

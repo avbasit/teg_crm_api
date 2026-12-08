@@ -201,6 +201,7 @@ async def test_second_partner_gets_a_claim_and_learns_nothing(client, setup, mak
         "programme",
         "engagement_type",
         "registered_at",
+        "milestone",
         "status",
     }
     # Partner B never sees partner A's clients.

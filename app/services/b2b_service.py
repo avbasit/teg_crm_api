@@ -127,7 +127,40 @@ async def list_applications(
             .order_by(Partner.submitted_at.asc().nulls_last(), PartnerAgreement.created_at)
         )
     ).all()
-    return [
+    annex_rows = (
+        await session.execute(
+            select(AgreementAnnex, PartnerAgreement, PartnerEngagement, Partner)
+            .join(PartnerAgreement, PartnerAgreement.id == AgreementAnnex.agreement_id)
+            .join(PartnerEngagement, PartnerEngagement.id == PartnerAgreement.engagement_id)
+            .join(Partner, Partner.id == PartnerEngagement.partner_id)
+            .where(
+                Partner.organization_id == current.organization_id,
+                AgreementAnnex.version > 1,
+                AgreementAnnex.status.in_(statuses),
+            )
+            .order_by(AgreementAnnex.updated_at)
+        )
+    ).all()
+    amendments = [
+        {
+            "kind": "annex",
+            "annex_id": x.id,
+            "annex_version": x.version,
+            "agreement_id": a.id,
+            "reference": a.reference,
+            "version": a.version,
+            "status": x.status,
+            "engagement_type": e.engagement_type,
+            "partner_id": p.id,
+            "partner_code": p.code,
+            "partner_name": p.legal_name,
+            "partner_type": p.partner_type,
+            "submitted_at": x.updated_at,
+            "updated_at": x.updated_at,
+        }
+        for x, a, e, p in annex_rows
+    ]
+    return amendments + [
         {
             "agreement_id": a.id,
             "reference": a.reference,
@@ -602,12 +635,19 @@ async def terminate(
             released += 1
 
     _audit(
-        session, current, request, "partner", partner.id, "partner_terminate",
-        status=[before, "terminated"], reason=[None, reason],
+        session,
+        current,
+        request,
+        "partner",
+        partner.id,
+        "partner_terminate",
+        status=[before, "terminated"],
+        reason=[None, reason],
         effective=[None, partner.termination_effective_at.isoformat()],
-        clients=[None, clients], released_clients=[None, released],
+        clients=[None, clients],
+        released_clients=[None, released],
         closed_agreements=[None, closed],
-    )  # fmt: skip
+    )
     ends = partner.termination_effective_at.strftime("%d %B %Y")
     refs = f" ({', '.join(references)})" if references else ""
     paragraphs = [
@@ -629,9 +669,12 @@ async def terminate(
         )
     paragraphs.append("If you have any questions, please contact TEG.")
     await _tell_partner(
-        session, partner, "partner_termination_notice",
-        "Notice of termination of your TEG partnership", paragraphs,
-    )  # fmt: skip
+        session,
+        partner,
+        "partner_termination_notice",
+        "Notice of termination of your TEG partnership",
+        paragraphs,
+    )
     await session.commit()
 
 

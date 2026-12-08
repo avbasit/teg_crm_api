@@ -297,6 +297,27 @@ class PartnerClientRegistration(UuidPrimaryKeyMixin, TimestampMixin, Base):
     registered_by_partner_user_id: Mapped[uuid.UUID | None] = _fk("partner_users.id")
 
 
+class PartnerDocumentRequest(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """TEG asks the partner for a document about one of their clients."""
+
+    __tablename__ = "partner_document_requests"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    partner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("partners.id", ondelete="CASCADE")
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("leads.id", ondelete="CASCADE")
+    )
+    title: Mapped[str] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, default="open")
+    document_id: Mapped[uuid.UUID | None] = _fk("partner_documents.id")
+    requested_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    fulfilled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class EmailLog(Base):
     """Outbound email log (Resend)."""
 

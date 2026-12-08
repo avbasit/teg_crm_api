@@ -36,7 +36,8 @@ ACTIVITY_TYPES = (
     "status_change", "label_change", "edit", "task_created", "task_completed",
     "duplicate_detected", "imported", "compliance_done", "compliance_skipped",
     "company_liquidated", "compliance_reopened", "partner_registered",
-    "partner_attribution_changed",
+    "partner_attribution_changed", "partner_milestone_changed", "partner_update_shared",
+    "partner_document_requested", "partner_document_uploaded",
 )  # fmt: skip
 TASK_TYPES = (
     "call_back", "send_email", "send_whatsapp", "send_text", "meeting",
@@ -199,6 +200,10 @@ class Lead(UuidPrimaryKeyMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("partner_engagements.id")
     )
     partner_registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    partner_milestone: Mapped[str | None] = mapped_column(Text)
+    partner_milestone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    partner_notify: Mapped[bool] = mapped_column(Boolean, default=True)
+    """The partner wants emails about this client."""
     duplicate_of_lead_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("leads.id")
     )
@@ -251,6 +256,8 @@ class Activity(Base):
         UUID(as_uuid=True), ForeignKey("lead_statuses.id")
     )
     meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    is_shared_with_partner: Mapped[bool] = mapped_column(Boolean, default=False)
+    """Shown on the partner's client timeline (milestones and shared updates only)."""
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

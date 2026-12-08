@@ -25,8 +25,12 @@ from app.schemas.partners import (
     ConnectionCheckOut,
     CountersignComplete,
     CountersignStart,
+    DocumentRequestIn,
+    MilestoneIn,
     NoteIn,
+    OptionalReasonIn,
     PartnerPage,
+    PartnerPanelOut,
     PartnerProfileOut,
     PartnerProgramOut,
     PartnerRow,
@@ -35,13 +39,20 @@ from app.schemas.partners import (
     RateOut,
     RatesOut,
     ReasonIn,
+    SharedUpdateIn,
     StaffClientPage,
     StaffClientRow,
     TemplateIn,
     TemplateOut,
     UploadTicketOut,
 )
-from app.services import b2b_service, partner_client_service, partner_service
+from app.services import (
+    annex_service,
+    b2b_service,
+    partner_client_service,
+    partner_service,
+    partner_tracking_service,
+)
 
 router = APIRouter(tags=["b2b"])
 
@@ -436,31 +447,46 @@ async def connection_check(current: CurrentUserDep, session: DbSession) -> Conne
 
 
 @router.get(
-    "/b2b/clients", response_model=StaffClientPage, responses=ERRORS,
-    dependencies=[RequirePermission("b2b.clients", "view")], summary="Partner clients",
-)  # fmt: skip
+    "/b2b/clients",
+    response_model=StaffClientPage,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.clients", "view")],
+    summary="Partner clients",
+)
 async def partner_clients(
-    current: CurrentUserDep, session: DbSession,
-    partner_id: uuid.UUID | None = None, program_id: uuid.UUID | None = None,
+    current: CurrentUserDep,
+    session: DbSession,
+    partner_id: uuid.UUID | None = None,
+    program_id: uuid.UUID | None = None,
     search: str | None = Query(default=None, max_length=100),
-    limit: int = Query(default=25, ge=1, le=100), offset: int = Query(default=0, ge=0),
-) -> StaffClientPage:  # fmt: skip
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> StaffClientPage:
     """Every partner-registered lead (the Partnerships queue), newest first."""
     items, total = await partner_client_service.staff_clients(
-        session, current, partner_id=partner_id, program_id=program_id, search=search,
-        limit=limit, offset=offset,
-    )  # fmt: skip
+        session,
+        current,
+        partner_id=partner_id,
+        program_id=program_id,
+        search=search,
+        limit=limit,
+        offset=offset,
+    )
     return StaffClientPage(items=[StaffClientRow.model_validate(i) for i in items], total=total)
 
 
 @router.get(
-    "/b2b/duplicates", response_model=list[ClaimOut], responses=ERRORS,
-    dependencies=[RequirePermission("b2b.duplicates", "view")], summary="Duplicate claims",
-)  # fmt: skip
+    "/b2b/duplicates",
+    response_model=list[ClaimOut],
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.duplicates", "view")],
+    summary="Duplicate claims",
+)
 async def duplicate_claims(
-    current: CurrentUserDep, session: DbSession,
+    current: CurrentUserDep,
+    session: DbSession,
     state: Literal["pending", "resolved", "all"] = "pending",
-) -> list[ClaimOut]:  # fmt: skip
+) -> list[ClaimOut]:
     """Registrations that matched a client TEG or another partner already has."""
     return [
         ClaimOut.model_validate(c)
@@ -469,16 +495,197 @@ async def duplicate_claims(
 
 
 @router.post(
-    "/b2b/duplicates/{registration_id}/resolve", status_code=status.HTTP_204_NO_CONTENT,
-    responses=ERRORS, dependencies=[RequirePermission("b2b.duplicates", "edit")],
+    "/b2b/duplicates/{registration_id}/resolve",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.duplicates", "edit")],
     summary="Resolve a claim",
-)  # fmt: skip
+)
 async def resolve_claim(
-    registration_id: uuid.UUID, body: ClaimResolve, request: Request, current: CurrentUserDep,
+    registration_id: uuid.UUID,
+    body: ClaimResolve,
+    request: Request,
+    current: CurrentUserDep,
     session: DbSession,
-) -> Response:  # fmt: skip
+) -> Response:
     """Confirm the first holder, or override (the claimant gets the client; reason required)."""
     await partner_client_service.resolve_claim(
         session, request, current, registration_id, body.action, body.reason
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Following partner clients (phase B3) --------------------------------------------------
+
+
+@router.get(
+    "/b2b/clients/{lead_id}/panel",
+    response_model=PartnerPanelOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.clients", "view")],
+    summary="Partner section of a lead",
+)
+async def client_panel(
+    lead_id: uuid.UUID, current: CurrentUserDep, session: DbSession
+) -> PartnerPanelOut:
+    """Milestone, what may follow, entries shared with the partner and document requests."""
+    return PartnerPanelOut.model_validate(
+        await partner_tracking_service.panel(session, current, lead_id)
+    )
+
+
+@router.post(
+    "/b2b/clients/{lead_id}/milestone",
+    response_model=PartnerPanelOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.clients", "edit")],
+    summary="Set the partner milestone",
+)
+async def set_milestone(
+    lead_id: uuid.UUID,
+    body: MilestoneIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> PartnerPanelOut:
+    """Move the client forward (a Super Admin may also correct it). The partner is emailed."""
+    await partner_tracking_service.set_milestone(
+        session, request, current, lead_id, body.milestone, body.message
+    )
+    return PartnerPanelOut.model_validate(
+        await partner_tracking_service.panel(session, current, lead_id)
+    )
+
+
+@router.post(
+    "/b2b/clients/{lead_id}/updates",
+    response_model=PartnerPanelOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.clients", "edit")],
+    summary="Share an update with the partner",
+)
+async def share_update(
+    lead_id: uuid.UUID, body: SharedUpdateIn, current: CurrentUserDep, session: DbSession
+) -> PartnerPanelOut:
+    """A message the partner sees on the client's timeline (and by email)."""
+    await partner_tracking_service.share_update(session, current, lead_id, body.message)
+    return PartnerPanelOut.model_validate(
+        await partner_tracking_service.panel(session, current, lead_id)
+    )
+
+
+@router.post(
+    "/b2b/clients/{lead_id}/document-requests",
+    response_model=PartnerPanelOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.clients", "edit")],
+    summary="Request a document",
+)
+async def request_document(
+    lead_id: uuid.UUID, body: DocumentRequestIn, current: CurrentUserDep, session: DbSession
+) -> PartnerPanelOut:
+    """Ask the partner for a document about this client (emailed to them)."""
+    await partner_tracking_service.request_document(
+        session, current, lead_id, body.title, body.note
+    )
+    return PartnerPanelOut.model_validate(
+        await partner_tracking_service.panel(session, current, lead_id)
+    )
+
+
+@router.post(
+    "/b2b/document-requests/{request_id}/cancel",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.clients", "edit")],
+    summary="Withdraw a document request",
+)
+async def cancel_request(
+    request_id: uuid.UUID, current: CurrentUserDep, session: DbSession
+) -> Response:
+    """Withdraw an open request."""
+    await partner_tracking_service.cancel_request(session, current, request_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Annex 1 amendments (phase B3) -----------------------------------------------------------
+
+
+@router.post(
+    "/b2b/agreements/{agreement_id}/amendment",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("settings.b2b_commissions", "edit")],
+    summary="Issue an Annex 1 amendment",
+)
+async def issue_amendment(
+    agreement_id: uuid.UUID, request: Request, current: CurrentUserDep, session: DbSession
+) -> Response:
+    """A new Annex 1 with the rates now in force, for the partner to sign."""
+    await annex_service.issue_rate_amendment(session, request, current, agreement_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/b2b/annexes/{annex_id}/countersign-upload",
+    response_model=UploadTicketOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Start countersigned amendment upload",
+)
+async def annex_countersign_upload(
+    annex_id: uuid.UUID,
+    body: CountersignStart,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> UploadTicketOut:
+    """TEG's countersigned amendment goes straight to Google Drive."""
+    ticket = await annex_service.countersign_upload(
+        session, request, current, annex_id, body.size_bytes
+    )
+    return ticket_out(ticket)
+
+
+@router.post(
+    "/b2b/annexes/{annex_id}/countersigned",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Finish countersigned amendment upload",
+)
+async def annex_countersigned(
+    annex_id: uuid.UUID,
+    body: CountersignComplete,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> Response:
+    """The amendment takes effect; new programmes are added; the partner is emailed."""
+    await annex_service.countersign_complete(
+        session, request, current, annex_id, body.document_id, body.drive_file_id
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# Declared last: the specific /countersign-upload and /countersigned routes must match first.
+@router.post(
+    "/b2b/annexes/{annex_id}/{action}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.applications", "edit")],
+    summary="Review an amendment",
+)
+async def review_annex(
+    annex_id: uuid.UUID,
+    action: Literal["approve", "request-changes", "reject"],
+    body: OptionalReasonIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> Response:
+    """Approve, send back (reason) or reject (reason) a signed Annex 1 amendment."""
+    await annex_service.review(
+        session, request, current, annex_id, action.replace("-", "_"), body.reason
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

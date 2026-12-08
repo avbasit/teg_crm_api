@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -139,6 +139,7 @@ class AgreementOut(BaseModel):
     created_at: datetime
     reviewed_at: datetime | None = None
     commissions: list[CommissionRow] = []
+    amendments: list["AnnexOut"] = Field(default=[], description="Annex 1 versions 2+ (staff).")
 
 
 class EngagementOut(BaseModel):
@@ -214,8 +215,11 @@ class GenerateIn(BaseModel):
 
 
 class ApplicationRow(BaseModel):
-    """One agreement in the Applications queue."""
+    """One agreement, or Annex 1 amendment, in the Applications queue."""
 
+    kind: Literal["agreement", "annex"] = "agreement"
+    annex_id: uuid.UUID | None = None
+    annex_version: int | None = None
     agreement_id: uuid.UUID
     reference: str
     version: int
@@ -421,6 +425,7 @@ class PartnerClientOut(BaseModel):
     programme: str
     engagement_type: EngagementType
     registered_at: datetime
+    milestone: str | None = Field(default=None, description="Partner milestone (own clients).")
     status: Literal["registered", "already_registered", "released"]
 
 
@@ -484,3 +489,178 @@ class ClaimResolve(BaseModel):
 
     action: Literal["confirm", "override"]
     reason: str | None = Field(default=None, max_length=2000)
+
+
+# --- B3: tracking, document requests, commissions, amendments --------------------------------
+
+Milestone = Literal[
+    "in_communication", "signed", "paid", "stage_1", "stage_2", "stage_3", "stage_4", "stage_5",
+    "stage_6", "stage_7", "stage_8", "approved", "rejected", "withdrawn", "not_interested",
+    "not_eligible", "not_paid",
+]  # fmt: skip
+
+
+class SharedEntry(BaseModel):
+    """A timeline entry the partner sees (staff also see who made it)."""
+
+    id: int
+    type: str
+    at: datetime
+    milestone: str | None
+    milestone_label: str | None
+    message: str | None
+    by: str | None = None
+
+
+class DocumentRequestOut(BaseModel):
+    """A document TEG asked the partner for."""
+
+    id: uuid.UUID
+    title: str
+    note: str | None
+    status: Literal["open", "fulfilled", "cancelled"]
+    created_at: datetime
+    fulfilled_at: datetime | None
+    document_id: uuid.UUID | None
+    file_name: str | None
+
+
+class PartnerPanelOut(BaseModel):
+    """The Partner section of a partner client's lead (staff)."""
+
+    milestone: Milestone | None
+    milestone_at: datetime | None
+    allowed: list[Milestone]
+    can_correct: bool
+    notify: bool
+    shared: list[SharedEntry]
+    requests: list[DocumentRequestOut]
+
+
+class MilestoneIn(BaseModel):
+    """Move the client to a milestone, with an optional message for the partner."""
+
+    milestone: Milestone
+    message: str | None = Field(default=None, max_length=2000)
+
+
+class SharedUpdateIn(BaseModel):
+    """A message for the partner."""
+
+    message: str = Field(min_length=2, max_length=2000)
+
+
+class DocumentRequestIn(BaseModel):
+    """Ask the partner for a document."""
+
+    title: str = Field(min_length=2, max_length=200)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class PartnerClientDetail(BaseModel):
+    """One client in the Partner Portal."""
+
+    id: uuid.UUID
+    client_name: str
+    email: str | None
+    phone: str | None
+    registered_at: datetime
+    attributed: bool
+    milestone: Milestone | None
+    milestone_label: str | None
+    milestone_at: datetime | None
+    notify: bool
+    timeline: list[SharedEntry]
+    requests: list[DocumentRequestOut]
+
+
+class NotifyIn(BaseModel):
+    """Emails about this client on or off."""
+
+    notify: bool
+
+
+class FileStart(BaseModel):
+    """Announce a file (a requested document or a signed annex)."""
+
+    file_name: str = Field(max_length=255)
+    mime_type: MimeType
+    size_bytes: int = Field(gt=0)
+
+
+class FileComplete(BaseModel):
+    """The Drive file ID Google returned."""
+
+    document_id: uuid.UUID
+    drive_file_id: str = Field(min_length=1, max_length=200)
+
+
+class DashboardUpdate(SharedEntry):
+    """A recent update, with its client."""
+
+    client_id: uuid.UUID
+    client_name: str
+
+
+class PartnerDashboard(BaseModel):
+    """Partner Portal home: clients by milestone, open requests, recent updates."""
+
+    counts: dict[str, int]
+    clients: int
+    open_requests: int
+    recent: list[DashboardUpdate]
+
+
+class AnnexRowOut(BaseModel):
+    """One programme in an Annex 1 version."""
+
+    program_name: str
+    rate_type: str | None
+    rate_value: Decimal | None
+    currency: str | None
+    notes: str | None
+
+
+class AnnexOut(BaseModel):
+    """One Annex 1 version."""
+
+    id: uuid.UUID
+    version: int
+    reason: str
+    reason_label: str
+    status: str
+    effective_from: datetime | None
+    created_at: datetime
+    generated_doc_id: uuid.UUID | None
+    signed_doc_id: uuid.UUID | None
+    countersigned_doc_id: uuid.UUID | None
+    rows: list[AnnexRowOut]
+
+
+class EngagementCommissions(BaseModel):
+    """The Commissions tab for one active engagement."""
+
+    engagement_id: uuid.UUID
+    engagement_type: EngagementType
+    agreement_id: uuid.UUID
+    reference: str
+    in_force: AnnexOut | None
+    pending: AnnexOut | None
+    versions: list[AnnexOut]
+    programmes: list[dict[str, Any]]
+
+
+class ProgrammesRequest(BaseModel):
+    """Programmes to add to an engagement (issues an Annex 1 amendment)."""
+
+    program_ids: list[uuid.UUID] = Field(min_length=1, max_length=50)
+
+
+class OptionalReasonIn(BaseModel):
+    """A reason (required to send back or reject)."""
+
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+for _model in (AgreementOut, EngagementOut, ApplicationOut, PartnerProfileOut):
+    _model.model_rebuild()

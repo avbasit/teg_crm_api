@@ -20,19 +20,27 @@ from app.models.partners import Partner
 from app.schemas.common import ErrorResponse
 from app.schemas.partners import (
     AgreementOut,
+    AnnexOut,
     ApplicationOut,
     ApplicationUpdate,
     ClientRegister,
     CommissionRow,
     DocumentOut,
     EmailIn,
+    EngagementCommissions,
     EngagementOut,
+    FileComplete,
+    FileStart,
     GenerateIn,
+    NotifyIn,
+    PartnerClientDetail,
     PartnerClientOut,
+    PartnerDashboard,
     PartnerLogin,
     PartnerMe,
     PartnerProgramOut,
     PartnerSignup,
+    ProgrammesRequest,
     ResetIn,
     TokenIn,
     UploadComplete,
@@ -40,10 +48,12 @@ from app.schemas.partners import (
     UploadTicketOut,
 )
 from app.services import (
+    annex_service,
     b2b_service,
     partner_auth_service,
     partner_client_service,
     partner_service,
+    partner_tracking_service,
 )
 from app.services.partner_auth_service import PartnerContext
 from app.services.partner_service import UploadTicket
@@ -67,8 +77,13 @@ async def build_application(
     documents = await partner_service.documents_of(session, partner.id)
     commissions = await b2b_service.annex_rows(session, [a.id for a in agreements])
 
+    amendments = (
+        await annex_service.staff_annexes(session, [a.id for a in agreements]) if history else {}
+    )
+
     def agreement_out(agreement: object) -> AgreementOut:
         out = AgreementOut.model_validate(agreement, from_attributes=True)
+        out.amendments = [AnnexOut.model_validate(a) for a in amendments.get(out.id, [])]
         out.commissions = [
             CommissionRow.model_validate(c, from_attributes=True)
             for c in commissions.get(out.id, [])
@@ -378,9 +393,12 @@ async def my_clients(partner: PartnerDep, session: DbSession) -> list[PartnerCli
 
 
 @router.post(
-    "/clients", response_model=PartnerClientOut, status_code=status.HTTP_201_CREATED,
-    responses=ERRORS, summary="Register a client",
-)  # fmt: skip
+    "/clients",
+    response_model=PartnerClientOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=ERRORS,
+    summary="Register a client",
+)
 async def register_client(
     body: ClientRegister, request: Request, partner: PartnerDep, session: DbSession
 ) -> PartnerClientOut:
@@ -391,13 +409,165 @@ async def register_client(
     them before.
     """
     registration = await partner_client_service.register(
-        session, request, partner,
+        session,
+        request,
+        partner,
         partner_client_service.ClientIn(
-            full_name=body.full_name, phone=body.phone, email=body.email,
-            nationality=body.nationality, residence_country=body.residence_country,
-            program_id=body.program_id, engagement_id=body.engagement_id,
-            budget=body.budget, notes=body.notes,
+            full_name=body.full_name,
+            phone=body.phone,
+            email=body.email,
+            nationality=body.nationality,
+            residence_country=body.residence_country,
+            program_id=body.program_id,
+            engagement_id=body.engagement_id,
+            budget=body.budget,
+            notes=body.notes,
         ),
-    )  # fmt: skip
+    )
     rows = await partner_client_service.partner_clients(session, partner)
     return PartnerClientOut.model_validate(next(r for r in rows if r["id"] == registration.id))
+
+
+# --- Tracking, documents, commissions (phase B3) -----------------------------------------------
+
+
+@router.get("/dashboard", response_model=PartnerDashboard, responses=ERRORS, summary="My dashboard")
+async def dashboard(partner: PartnerDep, session: DbSession) -> PartnerDashboard:
+    """Clients by milestone, open document requests and the latest updates from TEG."""
+    return PartnerDashboard.model_validate(
+        await partner_tracking_service.dashboard(session, partner)
+    )
+
+
+@router.get(
+    "/clients/{registration_id}",
+    response_model=PartnerClientDetail,
+    responses=ERRORS,
+    summary="One of my clients",
+)
+async def client_detail(
+    registration_id: uuid.UUID, partner: PartnerDep, session: DbSession
+) -> PartnerClientDetail:
+    """Milestone, the updates TEG shared, and document requests."""
+    detail = await partner_tracking_service.client_detail(session, partner, registration_id)
+    return PartnerClientDetail.model_validate(detail)
+
+
+@router.patch(
+    "/clients/{registration_id}",
+    response_model=PartnerClientDetail,
+    responses=ERRORS,
+    summary="Emails about a client",
+)
+async def client_notify(
+    registration_id: uuid.UUID, body: NotifyIn, partner: PartnerDep, session: DbSession
+) -> PartnerClientDetail:
+    """Switch emails about this client on or off."""
+    await partner_tracking_service.set_notify(session, partner, registration_id, body.notify)
+    detail = await partner_tracking_service.client_detail(session, partner, registration_id)
+    return PartnerClientDetail.model_validate(detail)
+
+
+@router.post(
+    "/requests/{request_id}/upload",
+    response_model=UploadTicketOut,
+    responses=ERRORS,
+    summary="Start uploading a requested document",
+)
+async def request_upload(
+    request_id: uuid.UUID,
+    body: FileStart,
+    request: Request,
+    partner: PartnerDep,
+    session: DbSession,
+) -> UploadTicketOut:
+    """The file goes straight to Google Drive (Clients/<client>/)."""
+    ticket = await partner_tracking_service.start_request_upload(
+        session, request, partner, request_id, body.mime_type, body.size_bytes
+    )
+    return ticket_out(ticket)
+
+
+@router.post(
+    "/requests/{request_id}/complete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    summary="Finish uploading a requested document",
+)
+async def request_complete(
+    request_id: uuid.UUID, body: FileComplete, partner: PartnerDep, session: DbSession
+) -> Response:
+    """Record the document; the request is answered."""
+    await partner_tracking_service.complete_request_upload(
+        session, partner, request_id, body.document_id, body.drive_file_id
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/commissions",
+    response_model=list[EngagementCommissions],
+    responses=ERRORS,
+    summary="My commissions",
+)
+async def commissions(partner: PartnerDep, session: DbSession) -> list[EngagementCommissions]:
+    """Annex 1 in force per engagement, with every version and any amendment in progress."""
+    rows = await annex_service.commissions(session, partner)
+    return [EngagementCommissions.model_validate(r) for r in rows]
+
+
+@router.post(
+    "/engagements/{engagement_id}/programmes",
+    response_model=list[EngagementCommissions],
+    responses=ERRORS,
+    summary="Request more programmes",
+)
+async def request_programmes(
+    engagement_id: uuid.UUID,
+    body: ProgrammesRequest,
+    request: Request,
+    partner: PartnerDep,
+    session: DbSession,
+) -> list[EngagementCommissions]:
+    """Issues an Annex 1 amendment with the added programmes, for you to sign."""
+    await annex_service.request_programmes(
+        session, request, partner, engagement_id, body.program_ids
+    )
+    rows = await annex_service.commissions(session, partner)
+    return [EngagementCommissions.model_validate(r) for r in rows]
+
+
+@router.post(
+    "/annexes/{annex_id}/upload",
+    response_model=UploadTicketOut,
+    responses=ERRORS,
+    summary="Start uploading a signed amendment",
+)
+async def annex_upload(
+    annex_id: uuid.UUID,
+    body: FileStart,
+    request: Request,
+    partner: PartnerDep,
+    session: DbSession,
+) -> UploadTicketOut:
+    """Upload the signed Annex 1 amendment (straight to Google Drive)."""
+    ticket = await annex_service.start_signed_upload(
+        session, request, partner, annex_id, body.mime_type, body.size_bytes
+    )
+    return ticket_out(ticket)
+
+
+@router.post(
+    "/annexes/{annex_id}/signed",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    summary="Finish uploading a signed amendment",
+)
+async def annex_signed(
+    annex_id: uuid.UUID, body: FileComplete, partner: PartnerDep, session: DbSession
+) -> Response:
+    """Record the signed amendment; it goes to TEG for review."""
+    await annex_service.complete_signed_upload(
+        session, partner, annex_id, body.document_id, body.drive_file_id
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

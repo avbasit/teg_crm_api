@@ -58,6 +58,9 @@ FILE_PART = {
     "agreement_generated": "Agreement",
     "agreement_signed": "Agreement_signed",
     "agreement_countersigned": "Agreement_countersigned",
+    "annex_generated": "Annex1",
+    "annex_signed": "Annex1_signed",
+    "annex_countersigned": "Annex1_countersigned",
 }
 MIME_EXT = {"application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png"}
 MAGIC = {
@@ -65,6 +68,7 @@ MAGIC = {
     "image/jpeg": (b"\xff\xd8\xff",),
     "image/png": (b"\x89PNG\r\n\x1a\n",),
 }
+KYC_ALL = frozenset({"trade_licence", "signatory_id", "id_passport"})
 EDITABLE = frozenset({"draft", "pending_signature", "changes_requested"})
 LIVE_AGREEMENT = ("pending_signature", "under_review", "changes_requested", "approved", "active")
 SUBFOLDERS = ("KYC", "Agreements", "Clients")
@@ -434,10 +438,18 @@ async def ensure_folders(session: AsyncSession, partner: Partner) -> dict[str, s
 
 
 def _file_name(
-    partner: Partner, kind: str, *, agreement: PartnerAgreement | None, mime_type: str
+    partner: Partner,
+    kind: str,
+    *,
+    agreement: PartnerAgreement | None,
+    mime_type: str,
+    annex_version: int | None = None,
 ) -> str:
     prefix = agreement.reference if agreement else partner.code
-    suffix = f"_v{agreement.version}" if agreement else ""
+    version = (
+        annex_version if annex_version is not None else (agreement.version if agreement else None)
+    )
+    suffix = f"_v{version}" if version is not None else ""
     return f"{prefix}_{FILE_PART[kind]}{suffix}.{MIME_EXT[mime_type]}"
 
 
@@ -460,8 +472,15 @@ async def start_upload(
     agreement: PartnerAgreement | None,
     partner_user_id: uuid.UUID | None,
     staff_user_id: uuid.UUID | None,
+    lead: Any = None,
+    file_name: str | None = None,
+    annex_version: int | None = None,
 ) -> UploadTicket:
-    """Check the file, then open a Drive upload session in the right subfolder."""
+    """Check the file, then open a Drive upload session in the right subfolder.
+
+    KYC files go to ``KYC/``, agreements and annexes to ``Agreements/``, and client
+    documents to ``Clients/<client name>/`` (``lead`` is that client).
+    """
     org = await session.get(Organization, partner.organization_id)
     assert org is not None
     limit_mb = int(b2b_settings(org)["max_file_mb"])
@@ -469,13 +488,10 @@ async def start_upload(
         raise invalid("file_type", "Upload a PDF, JPG or PNG file.")
     if size_bytes <= 0 or size_bytes > limit_mb * 1024 * 1024:
         raise invalid("file_size", f"Files can be up to {limit_mb} MB.")
-    folders = await ensure_folders(session, partner)
-    folder = (
-        folders["KYC"]
-        if kind in FILE_PART and not kind.startswith("agreement")
-        else folders["Agreements"]
+    folder = await folder_for(session, partner, kind, lead)
+    name = file_name or _file_name(
+        partner, kind, agreement=agreement, mime_type=mime_type, annex_version=annex_version
     )
-    name = _file_name(partner, kind, agreement=agreement, mime_type=mime_type)
     origin = request.headers.get("origin") or partner_email.web_link("")
     try:
         url = await get_drive().start_upload(name, mime_type, size_bytes, folder, origin)
@@ -491,10 +507,33 @@ async def start_upload(
         status="pending",
         uploaded_by_partner_user_id=partner_user_id,
         uploaded_by_user_id=staff_user_id,
+        lead_id=lead.id if lead is not None else None,
     )
     session.add(document)
     await session.commit()
     return UploadTicket(document_id=document.id, upload_url=url)
+
+
+def _folder_key(kind: str, lead_id: uuid.UUID | None) -> str:
+    if kind == "client_document":
+        return f"client:{lead_id}"
+    return "Agreements" if kind.startswith(("agreement", "annex")) else "KYC"
+
+
+async def folder_for(session: AsyncSession, partner: Partner, kind: str, lead: Any = None) -> str:
+    """The Drive folder for this kind of file (creating ``Clients/<client>/`` when needed)."""
+    folders = await ensure_folders(session, partner)
+    key = _folder_key(kind, lead.id if lead is not None else None)
+    if key in folders:
+        return folders[key]
+    name = (f"{lead.first_name} {lead.last_name or ''}".strip() or "Client") if lead else "Client"
+    try:
+        folder = await get_drive().create_folder(f"{name} ({str(lead.id)[:8]})", folders["Clients"])
+    except DriveError as exc:
+        raise drive_unavailable(exc) from exc
+    partner.drive_subfolders = {**folders, key: folder}
+    await session.flush()
+    return folder
 
 
 async def confirm_upload(
@@ -513,9 +552,7 @@ async def confirm_upload(
     if document is None or document.status != "pending":
         raise not_found("Upload")
     folders = partner.drive_subfolders or {}
-    expected = (
-        folders.get("Agreements") if document.kind.startswith("agreement") else folders.get("KYC")
-    )
+    expected = folders.get(_folder_key(document.kind, document.lead_id))
     taken = await session.scalar(
         select(PartnerDocument.id).where(PartnerDocument.drive_file_id == drive_file_id)
     )
@@ -542,7 +579,7 @@ async def confirm_upload(
     document.drive_file_id = drive_file_id
     document.sha256 = hashlib.sha256(content).hexdigest()
     document.status = "stored"
-    if document.kind in FILE_PART and not document.kind.startswith("agreement"):
+    if document.kind in KYC_ALL:  # a newer upload replaces the older one of that kind
         for older in (
             await session.scalars(
                 select(PartnerDocument).where(

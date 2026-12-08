@@ -11,12 +11,13 @@ class NotificationOut(BaseModel):
     """One line in the bell."""
 
     key: str = Field(description="Stable id, e.g. a:123 (assignment), t:<task>, u:<lead>.")
-    kind: Literal["assigned", "duplicate", "task", "unassigned", "compliance"]
+    kind: Literal["assigned", "duplicate", "task", "unassigned", "compliance", "b2b"]
     title: str
     body: str
     at: datetime
-    lead_id: uuid.UUID
+    lead_id: uuid.UUID | None = None
     task_id: uuid.UUID | None = None
+    link: str | None = Field(default=None, description="Page to open when there is no lead.")
     unread: bool
 
 
