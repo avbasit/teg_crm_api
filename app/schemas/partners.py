@@ -275,7 +275,7 @@ class RateOut(BaseModel):
     program_id: uuid.UUID
     engagement_type: EngagementType
     component: Component = "commission"
-    rate_type: Literal["percent", "fixed"]
+    rate_type: Literal["percent", "fixed", "none", "tba"]
     rate_value: Decimal
     currency: str | None
     notes: str | None
@@ -337,7 +337,10 @@ class RateIn(BaseModel):
     component: Component = Field(
         default="commission", description="commission, or professional_fee (processing fee)."
     )
-    rate_type: Literal["percent", "fixed"] | None
+    rate_type: Literal["percent", "fixed", "none", "tba"] | None = Field(
+        description="percent, fixed, none (no commission / no fee), tba (to be agreed; a "
+        "partner's own rate only). null clears it (standard: to be agreed; partner: standard)."
+    )
     rate_value: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     currency: str | None = Field(default=None, pattern=r"^[A-Za-z]{3}$")
     notes: str | None = Field(default=None, max_length=300)

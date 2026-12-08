@@ -764,7 +764,11 @@ async def set_rate(
         raise not_found("Programme")
     if partner_id:
         await _partner(session, current, partner_id)
-    if body.rate_type is not None:
+    if body.rate_type == "tba" and not partner_id:
+        body.rate_type = None  # a standard rate "to be agreed" is simply no rate
+    if body.rate_type in ("none", "tba"):
+        body.rate_value, body.currency = Decimal(0), None  # no commission / no fee, or to be agreed
+    elif body.rate_type is not None:
         if (
             body.rate_type not in ("percent", "fixed")
             or body.rate_value is None

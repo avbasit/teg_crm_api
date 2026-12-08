@@ -814,3 +814,34 @@ async def test_commission_and_professional_fee_in_annex(client, fakes, programme
     assert first["fee_currency"] == "USD" and first["fee_notes"] == "Payable at signing"
     second = rows["Zeta Golden Visa 2"]
     assert second["rate_type"] is None and second["fee_rate_type"] is None  # to be agreed
+
+
+async def test_no_commission_is_separate_from_to_be_agreed(client, fakes, programmes, make_user):
+    """'No commission' is a decision; 'to be agreed' means no rate yet (9 Dec 2026)."""
+    from app.services.agreement_pdf import AnnexRow
+
+    drive, email = fakes
+    await staff_sign_in(client, await make_user("administrator"))
+    put = "/api/v1/settings/b2b-commissions"
+    base = {"engagement_type": "b2b_collaborator", "component": "commission"}
+    none = await client.put(put, json={**base, "program_id": programmes[0], "rate_type": "none"})
+    assert none.status_code == 200, none.text
+    row = next(r for r in none.json()["rates"] if r["program_id"] == programmes[0])
+    assert row["rate_type"] == "none" and row["currency"] is None
+    await client.put(
+        put, json={**base, "program_id": programmes[1], "rate_type": "percent", "rate_value": "8"}
+    )
+    cleared = await client.put(put, json={**base, "program_id": programmes[1], "rate_type": "tba"})
+    assert not [r for r in cleared.json()["rates"] if r["program_id"] == programmes[1]]
+
+    await new_partner(client, email)
+    await ready_to_generate(client, drive, programmes)
+    generated = (
+        await client.post("/api/v1/partner/application/agreements", json={"declaration": True})
+    ).json()
+    rows = {c["program_name"]: c for c in generated["engagements"][0]["agreement"]["commissions"]}
+    assert rows["Zeta Golden Visa 1"]["rate_type"] == "none"
+    assert rows["Zeta Golden Visa 2"]["rate_type"] is None
+    assert AnnexRow("x", "none", None, None, None).rate_text == "No commission"
+    assert AnnexRow("x", None, None, None, None, fee_rate_type="none").fee_text == "No fee"
+    assert AnnexRow("x", "tba", None, None, None).rate_text == "To be agreed"

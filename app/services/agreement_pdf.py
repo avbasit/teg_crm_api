@@ -91,9 +91,13 @@ class AnnexRow:
     fee_notes: str | None = None
 
     @staticmethod
-    def text(rate_type: str | None, value: Decimal | None, currency: str | None) -> str:
-        """``12.5%``, ``USD 1,500.00`` or ``To be agreed``."""
-        if rate_type is None or value is None:
+    def text(
+        rate_type: str | None, value: Decimal | None, currency: str | None, none: str = "None"
+    ) -> str:
+        """``12.5%``, ``USD 1,500.00``, ``No commission`` / ``No fee`` or ``To be agreed``."""
+        if rate_type == "none":
+            return none
+        if rate_type is None or rate_type == "tba" or value is None:
             return "To be agreed"
         if rate_type == "percent":
             return f"{Decimal(value).normalize():f}%"
@@ -102,12 +106,12 @@ class AnnexRow:
     @property
     def rate_text(self) -> str:
         """The commission."""
-        return self.text(self.rate_type, self.rate_value, self.currency)
+        return self.text(self.rate_type, self.rate_value, self.currency, "No commission")
 
     @property
     def fee_text(self) -> str:
         """The professional / processing fee."""
-        return self.text(self.fee_rate_type, self.fee_rate_value, self.fee_currency)
+        return self.text(self.fee_rate_type, self.fee_rate_value, self.fee_currency, "No fee")
 
     @property
     def notes_text(self) -> str:
