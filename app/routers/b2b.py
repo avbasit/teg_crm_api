@@ -30,6 +30,7 @@ from app.schemas.partners import (
     PartnerProfileOut,
     PartnerProgramOut,
     PartnerRow,
+    PartnerStatusIn,
     RateIn,
     RateOut,
     RatesOut,
@@ -240,19 +241,23 @@ async def partner(
 async def partner_status(
     partner_id: uuid.UUID,
     action: Literal["suspend", "activate", "terminate"],
-    body: NoteIn,
+    body: PartnerStatusIn,
     request: Request,
     current: CurrentUserDep,
     session: DbSession,
 ) -> PartnerProfileOut:
     """Suspend an active partner, reactivate a suspended one, or terminate.
 
-    A reason is required to suspend or terminate.
+    A reason is required to suspend or terminate. Terminate is for Super Admins only: the
+    partner is emailed 30 days' notice, client registration stops, unsigned agreements are
+    closed, and `clients` decides whether their clients stay credited or go back to TEG.
     """
     reason = (body.note or "").strip() or None
     if action != "activate" and (not reason or len(reason) < 3):
         raise invalid("reason_required", "Please give a reason.")
-    await b2b_service.set_partner_status(session, request, current, partner_id, action, reason)
+    await b2b_service.set_partner_status(
+        session, request, current, partner_id, action, reason, body.clients
+    )
     return await _profile(session, current, partner_id)
 
 

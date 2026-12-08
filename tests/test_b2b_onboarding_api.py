@@ -741,3 +741,41 @@ async def test_teg_templates_are_used_for_new_agreements(client, fakes, programm
         doc = engagement["agreement"]["generated_doc_id"]
         pdf = await client.get(f"/api/v1/partner/documents/{doc}/file")
         assert pdf.status_code == 200 and len(pdf.content) > 8000
+
+
+async def test_termination_closes_unsigned_agreements(client, fakes, programmes, make_user):
+    drive, email = fakes
+    await new_partner(client, email)
+    await ready_to_generate(client, drive, programmes)
+    generated = (
+        await client.post("/api/v1/partner/application/agreements", json={"declaration": True})
+    ).json()
+    agreement_id = generated["engagements"][0]["agreement"]["id"]
+
+    await staff_sign_in(client, await make_user("super_admin"))
+    partner_id = (
+        await client.get("/api/v1/b2b/partners", params={"status": "pending_signature"})
+    ).json()
+    partner_id = next(
+        p["id"] for p in partner_id["items"] if p["legal_name"] == "Acme Advisory LLC"
+    )
+    done = await client.post(
+        f"/api/v1/b2b/partners/{partner_id}/terminate",
+        json={"note": "Not proceeding", "clients": "keep"},
+    )
+    assert done.status_code == 200, done.text
+    engagement = done.json()["engagements"][0]
+    assert (
+        engagement["status"] == "terminated" and engagement["agreement"]["status"] == "terminated"
+    )
+
+    client.cookies.clear()
+    login = await client.post(
+        "/api/v1/partner/auth/login", json={"email": email.sent[0].to, "password": PARTNER_PASSWORD}
+    )
+    assert login.status_code == 200
+    late = await client.post("/api/v1/partner/uploads", json={
+        "kind": "agreement_signed", "file_name": "s.pdf", "mime_type": "application/pdf",
+        "size_bytes": 100, "agreement_id": agreement_id,
+    })  # fmt: skip
+    assert late.status_code == 409

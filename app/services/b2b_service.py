@@ -8,7 +8,7 @@ Every decision and every staff download of a partner file is written to ``audit_
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -18,10 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import get_settings
-from app.core.errors import AppError, invalid, not_found
+from app.core.errors import AppError, forbidden, invalid, not_found
 from app.integrations.drive import DriveError, get_drive
 from app.integrations.email import email_configured
 from app.models.configuration import Program
+from app.models.leads import Activity, Lead
 from app.models.organization import Organization
 from app.models.partners import (
     ENGAGEMENT_LABEL,
@@ -494,10 +495,14 @@ async def set_partner_status(
     partner_id: uuid.UUID,
     action: str,
     reason: str | None,
+    clients: str | None = None,
 ) -> Partner:
     """Suspend, reactivate or terminate a partner (terminated ones are kept for audit)."""
     partner = await _partner(session, current, partner_id)
     before = partner.status
+    if action == "terminate":
+        await terminate(session, request, current, partner, reason, clients)
+        return partner
     if action == "suspend":
         if partner.status != "active":
             raise AppError(409, "wrong_status", "Only active partners can be suspended.")
@@ -509,10 +514,6 @@ async def set_partner_status(
         partner_service.refresh_status(
             partner, await partner_service.engagements_of(session, partner.id)
         )
-    elif action == "terminate":
-        if partner.status == "terminated":
-            raise AppError(409, "wrong_status", "This partner is already terminated.")
-        partner.status = "terminated"
     else:
         raise invalid("invalid_action", "Unknown action.")
     partner.status_reason = reason
@@ -528,6 +529,110 @@ async def set_partner_status(
     )
     await session.commit()
     return partner
+
+
+NOTICE_DAYS = 30
+OPEN_AGREEMENT = ("pending_signature", "under_review", "changes_requested", "approved")
+ENDED_ENGAGEMENT = ("rejected", "terminated")
+
+
+async def terminate(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    partner: Partner,
+    reason: str | None,
+    clients: str | None,
+) -> None:
+    """End a partnership with 30 days' notice (Section 9 of the agreements). Super Admin only.
+
+    Client registration stops at once (the partner is no longer active), unsigned
+    agreements are closed, and the partner is emailed the notice with its end date.
+    ``clients``: ``keep`` (they stay credited to the partner) or ``release`` (they go
+    back to TEG now: the partner credit is removed from each lead).
+    """
+    if not current.is_super_admin:
+        raise forbidden("Only a Super Admin can terminate a partnership.")
+    if partner.status == "terminated":
+        raise AppError(409, "wrong_status", "This partner is already terminated.")
+    if clients not in ("keep", "release"):
+        raise invalid("clients_choice", "Choose whether the partner's clients stay with them.")
+    now = _now()
+    before = partner.status
+    partner.status, partner.status_reason = "terminated", reason
+    partner.termination_notice_at = now
+    partner.termination_effective_at = now + timedelta(days=NOTICE_DAYS)
+    partner.terminated_by_user_id = current.user.id
+    partner.termination_clients = clients
+
+    engagements = await partner_service.engagements_of(session, partner.id)
+    agreements = await partner_service.agreements_of(session, [e.id for e in engagements])
+    closed = []
+    for agreement in agreements:
+        if agreement.status in OPEN_AGREEMENT:
+            agreement.status = "terminated"
+            await partner_service._set_annex_status(session, agreement.id, "terminated")  # noqa: SLF001
+            closed.append(agreement.reference)
+    references = sorted({a.reference for a in agreements if a.status in ("active", "terminated")})
+    for engagement in engagements:
+        if engagement.status not in ENDED_ENGAGEMENT and engagement.status != "active":
+            engagement.status = "terminated"
+
+    released = 0
+    if clients == "release":
+        leads = (
+            await session.scalars(
+                select(Lead).where(Lead.partner_id == partner.id, Lead.deleted_at.is_(None))
+            )
+        ).unique()
+        for lead in leads:
+            lead.partner_id = None
+            lead.partner_engagement_id = None
+            session.add(
+                Activity(
+                    organization_id=lead.organization_id,
+                    lead_id=lead.id,
+                    user_id=current.user.id,
+                    type="partner_attribution_changed",
+                    occurred_at=now,
+                    notes=f"Partner {partner.code} terminated: client released to TEG",
+                    meta={"from_partner": str(partner.id), "to_partner": None, "reason": reason},
+                )
+            )
+            released += 1
+
+    _audit(
+        session, current, request, "partner", partner.id, "partner_terminate",
+        status=[before, "terminated"], reason=[None, reason],
+        effective=[None, partner.termination_effective_at.isoformat()],
+        clients=[None, clients], released_clients=[None, released],
+        closed_agreements=[None, closed],
+    )  # fmt: skip
+    ends = partner.termination_effective_at.strftime("%d %B %Y")
+    refs = f" ({', '.join(references)})" if references else ""
+    paragraphs = [
+        f"This is formal notice from T E G Management Consultancy Co. LLC that your partnership "
+        f"with TEG{refs} is terminated under Section 9 (Term and Termination) of your agreement, "
+        f"with thirty (30) days' notice.",
+        f"The partnership ends on {ends}. From today you can no longer register new clients in "
+        "the Partner Portal, and any agreements not yet signed and countersigned are closed.",
+    ]
+    if clients == "keep":
+        paragraphs.append(
+            "Clients you have already registered remain credited to you, and referral fees "
+            "already accrued remain payable as set out in your agreement."
+        )
+    else:
+        paragraphs.append(
+            "Referral fees already accrued and due as of the termination date remain payable as "
+            "set out in your agreement."
+        )
+    paragraphs.append("If you have any questions, please contact TEG.")
+    await _tell_partner(
+        session, partner, "partner_termination_notice",
+        "Notice of termination of your TEG partnership", paragraphs,
+    )  # fmt: skip
+    await session.commit()
 
 
 async def staff_download(

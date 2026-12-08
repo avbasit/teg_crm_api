@@ -64,6 +64,12 @@ class Partner(UuidPrimaryKeyMixin, TimestampMixin, Base):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     approved_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    termination_notice_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    termination_effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """End of the 30-day notice period."""
+    terminated_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    termination_clients: Mapped[str | None] = mapped_column(Text)
+    """keep (clients stay credited) or release (handed back to TEG)."""
 
 
 class PartnerUser(UuidPrimaryKeyMixin, TimestampMixin, Base):

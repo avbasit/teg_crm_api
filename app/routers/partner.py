@@ -120,6 +120,7 @@ async def build_application(
         "declaration_at": partner.declaration_at,
         "submitted_at": partner.submitted_at,
         "max_file_mb": int(partner_service.b2b_settings(org)["max_file_mb"]),
+        "termination_effective_at": partner.termination_effective_at,
     }
 
 

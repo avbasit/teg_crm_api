@@ -369,3 +369,64 @@ async def test_only_active_partners_register_and_must_pick_an_engagement(client,
         ),
     )
     assert chosen.status_code == 201 and chosen.json()["engagement_type"] == "submission_agent"
+
+
+@pytest.fixture
+def email_fake():
+    from app.core.config import get_settings
+    from app.integrations import email as email_module
+
+    config = get_settings()
+    saved = config.resend_api_key
+    config.resend_api_key = "test-key"
+    fake = email_module.FakeEmail()
+    email_module.use_email(fake)
+    yield fake
+    email_module.use_email(None)
+    config.resend_api_key = saved
+
+
+@pytest.mark.parametrize("clients", ["keep", "release"])
+async def test_only_super_admin_terminates_with_notice(
+    client, setup, make_user, email_fake, clients
+):
+    partner = await setup["make_partner"]()
+    await as_partner(client, partner)
+    body = client_body(setup["programmes"][0])
+    assert (await client.post("/api/v1/partner/clients", json=body)).status_code == 201
+
+    url = f"/api/v1/b2b/partners/{partner['id']}/terminate"
+    for role in ("partnerships_manager", "administrator"):
+        await as_staff(client, await make_user(role))
+        refused = await client.post(url, json={"note": "Ending it", "clients": clients})
+        assert refused.status_code == 403, role
+
+    await as_staff(client, await make_user("super_admin"))
+    no_choice = await client.post(url, json={"note": "Ending it"})
+    assert no_choice.status_code == 422 and no_choice.json()["code"] == "clients_choice"
+    done = await client.post(url, json={"note": "Partner asked to end", "clients": clients})
+    assert done.status_code == 200, done.text
+    profile = done.json()
+    assert profile["status"] == "terminated" and profile["termination_effective_at"]
+    again = await client.post(url, json={"note": "Again", "clients": clients})
+    assert again.status_code == 409
+
+    notice = email_fake.sent[-1]
+    assert notice.subject == "Notice of termination of your TEG partnership"
+    assert (
+        "thirty (30) days' notice" in notice.text
+        and "no longer register new clients" in notice.text
+    )
+    assert ("remain credited to you" in notice.text) is (clients == "keep")
+    assert "Partner asked to end" not in notice.text  # the reason stays internal
+
+    rows = (await client.get("/api/v1/b2b/clients", params={"partner_id": partner["id"]})).json()
+    assert rows["total"] == (1 if clients == "keep" else 0)
+
+    await as_partner(client, partner)
+    blocked = await client.post("/api/v1/partner/clients", json=client_body(setup["programmes"][0]))
+    assert blocked.status_code == 403 and blocked.json()["code"] == "partner_not_active"
+    mine = (await client.get("/api/v1/partner/clients")).json()
+    assert mine[0]["status"] == ("registered" if clients == "keep" else "released")
+    app = (await client.get("/api/v1/partner/application")).json()
+    assert app["status"] == "terminated" and app["termination_effective_at"]

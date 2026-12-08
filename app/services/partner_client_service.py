@@ -337,7 +337,11 @@ async def partner_clients(session: AsyncSession, context: PartnerContext) -> lis
             "programme": programme,
             "engagement_type": engagement_type,
             "registered_at": reg.registered_at,
-            "status": "registered" if lead_partner == context.partner_id else ALREADY_REGISTERED,
+            "status": "registered"
+            if lead_partner == context.partner_id
+            else "released"
+            if reg.outcome == "attributed" and lead_partner is None
+            else ALREADY_REGISTERED,
         }
         for reg, programme, engagement_type, lead_partner in rows
     ]

@@ -175,6 +175,9 @@ class ApplicationOut(BaseModel):
     declaration_at: datetime | None
     submitted_at: datetime | None
     max_file_mb: int
+    termination_effective_at: datetime | None = Field(
+        default=None, description="When a terminated partnership ends (30 days' notice)."
+    )
 
 
 class UploadStart(BaseModel):
@@ -281,6 +284,16 @@ class ReasonIn(BaseModel):
     """A required reason (request changes, reject, suspend, terminate)."""
 
     reason: str = Field(min_length=3, max_length=2000)
+
+
+class PartnerStatusIn(BaseModel):
+    """Suspend, reactivate or terminate (terminate: Super Admin only, 30 days' notice)."""
+
+    note: str | None = Field(default=None, max_length=2000, description="The reason (internal).")
+    clients: Literal["keep", "release"] | None = Field(
+        default=None,
+        description="Terminate only: keep the partner's clients credited, or release them to TEG.",
+    )
 
 
 class NoteIn(BaseModel):
@@ -408,7 +421,7 @@ class PartnerClientOut(BaseModel):
     programme: str
     engagement_type: EngagementType
     registered_at: datetime
-    status: Literal["registered", "already_registered"]
+    status: Literal["registered", "already_registered", "released"]
 
 
 class StaffClientRow(BaseModel):
