@@ -376,3 +376,98 @@ class ConnectionCheckOut(BaseModel):
     drive_detail: str
     email_ok: bool
     email_detail: str
+
+
+# --- B2: client registration -------------------------------------------------------------------
+
+
+class ClientRegister(BaseModel):
+    """A client the partner registers (the consent declaration is required)."""
+
+    full_name: str = Field(min_length=2, max_length=200)
+    phone: str = Field(min_length=5, max_length=40, description="With the country code.")
+    email: str = Field(pattern=EMAIL_PATTERN, max_length=254)
+    nationality: str = Field(min_length=2, max_length=100)
+    residence_country: str = Field(min_length=2, max_length=100)
+    program_id: uuid.UUID
+    engagement_id: uuid.UUID | None = Field(
+        default=None, description="Required when the partner holds both engagements."
+    )
+    budget: str | None = Field(default=None, max_length=100)
+    notes: str | None = Field(default=None, max_length=2000)
+    consent: Literal[True] = Field(description="The client agreed to their details being shared.")
+
+
+class PartnerClientOut(BaseModel):
+    """A client in the partner's list (claims show only "already_registered")."""
+
+    id: uuid.UUID
+    client_name: str
+    email: str | None
+    phone: str | None
+    programme: str
+    engagement_type: EngagementType
+    registered_at: datetime
+    status: Literal["registered", "already_registered"]
+
+
+class StaffClientRow(BaseModel):
+    """A partner-registered lead for TEG staff."""
+
+    lead_id: uuid.UUID
+    full_name: str
+    phone: str | None
+    email: str | None
+    programme: str | None
+    status: str
+    status_color: str
+    owner: str | None
+    partner_id: uuid.UUID
+    partner_code: str
+    partner_name: str | None
+    engagement_type: EngagementType | None
+    registered_at: datetime | None
+    protected_until: datetime
+    name_warning: bool = Field(description="Another active lead has exactly this name.")
+
+
+class StaffClientPage(BaseModel):
+    """A page of partner clients."""
+
+    items: list[StaffClientRow]
+    total: int
+
+
+class ClaimOut(BaseModel):
+    """A registration that matched an existing client."""
+
+    id: uuid.UUID
+    outcome: Literal["duplicate_partner", "duplicate_direct"]
+    client_name: str
+    phone: str | None
+    email: str | None
+    match_keys: list[str]
+    programme: str
+    engagement_type: EngagementType
+    claimant_id: uuid.UUID
+    claimant_code: str
+    claimant_name: str | None
+    claimed_at: datetime
+    matched_lead_id: uuid.UUID | None
+    matched_name: str | None
+    matched_source: str | None
+    matched_owner: str | None
+    matched_since: datetime | None
+    holder_code: str | None
+    holder_name: str | None
+    resolution: Literal["confirmed", "overridden"] | None
+    resolution_reason: str | None
+    resolved_at: datetime | None
+    resolved_by: str | None
+
+
+class ClaimResolve(BaseModel):
+    """Keep the first holder, or give the client to the claimant (reason required)."""
+
+    action: Literal["confirm", "override"]
+    reason: str | None = Field(default=None, max_length=2000)

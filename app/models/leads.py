@@ -29,13 +29,14 @@ from app.models.identity import User
 
 LEAD_SOURCES = (
     "facebook", "tiktok", "csv", "excel", "webhook", "bayut", "dubizzle",
-    "zapier", "manual", "event", "whatsapp", "linkedin", "snapchat",
+    "zapier", "manual", "event", "whatsapp", "linkedin", "snapchat", "partner",
 )  # fmt: skip
 ACTIVITY_TYPES = (
     "lead_added", "assigned", "call", "whatsapp", "text", "email", "meeting", "comment",
     "status_change", "label_change", "edit", "task_created", "task_completed",
     "duplicate_detected", "imported", "compliance_done", "compliance_skipped",
-    "company_liquidated", "compliance_reopened",
+    "company_liquidated", "compliance_reopened", "partner_registered",
+    "partner_attribution_changed",
 )  # fmt: skip
 TASK_TYPES = (
     "call_back", "send_email", "send_whatsapp", "send_text", "meeting",
@@ -190,6 +191,14 @@ class Lead(UuidPrimaryKeyMixin, TimestampMixin, Base):
     deal_currency: Mapped[str | None] = mapped_column(Text)
 
     is_duplicate: Mapped[bool] = mapped_column(Boolean, default=False)
+    partner_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("partners.id")
+    )
+    """B2B partner credited with this client (seen only by B2B roles)."""
+    partner_engagement_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("partner_engagements.id")
+    )
+    partner_registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     duplicate_of_lead_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("leads.id")
     )

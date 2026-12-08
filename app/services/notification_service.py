@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.leads import Campaign, Lead, LeadAssignment, Task
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
+from app.services.lead_service import partner_filter
 
 Kind = Literal["assigned", "duplicate", "task", "unassigned", "compliance"]
 WINDOW = timedelta(days=7)
@@ -146,6 +147,7 @@ async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[I
                 Lead.owner_user_id.is_(None),
                 Lead.deleted_at.is_(None),
                 Lead.created_at >= since,
+                *partner_filter(current),
             )
             .order_by(Lead.created_at.desc())
             .limit(LIMIT)

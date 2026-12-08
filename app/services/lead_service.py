@@ -24,6 +24,7 @@ from app.models.configuration import Label, LeadStatus, Program
 from app.models.identity import User
 from app.models.leads import Activity, Campaign, Lead, LeadAssignment, LeadLabel, Task
 from app.models.organization import Organization
+from app.models.partners import ENGAGEMENT_LABEL, Partner, PartnerEngagement
 from app.repositories.audit_repository import add_audit_log, diff
 from app.schemas.leads import (
     CALL_OUTCOMES,
@@ -38,6 +39,7 @@ from app.schemas.leads import (
     LeadDetail,
     LeadListItem,
     LeadUpdate,
+    PartnerBadge,
     ProgramRef,
     StatusRef,
     TaskCreate,
@@ -47,7 +49,7 @@ from app.schemas.leads import (
 )
 from app.schemas.users import UserRef
 from app.services import intake_service
-from app.services.access import CurrentUser, visible_user_ids
+from app.services.access import CurrentUser, load_rights, visible_user_ids
 
 MENU = "leads.all"
 CONTACT_TYPES = {"call", "meeting"}  # decision: only these count as contact
@@ -70,19 +72,36 @@ async def lead_scope(session: AsyncSession, current: CurrentUser) -> set[uuid.UU
     return await visible_user_ids(session, current, MENU)
 
 
+PARTNER_MENU = "b2b.clients"
+
+
+def sees_partner_leads(current: CurrentUser) -> bool:
+    """Partner-registered clients are seen only by roles with Partner Clients (B2B spec)."""
+    return current.can(PARTNER_MENU, "view")
+
+
+def partner_filter(current: CurrentUser) -> list[Any]:
+    """Extra lead conditions hiding partner clients from everyone else."""
+    return [] if sees_partner_leads(current) else [Lead.partner_id.is_(None)]
+
+
 def scoped(query: Select[Any], current: CurrentUser, owners: set[uuid.UUID] | None) -> Select[Any]:
     """Restrict a lead query to the organisation, non-deleted rows and the caller's scope.
 
     Unassigned leads are visible to everyone who can assign leads, so managers can
-    hand them out from the Unassigned list (decision 19 Nov 2026).
+    hand them out from the Unassigned list (decision 19 Nov 2026). Partner clients are
+    visible only to B2B roles, and to all of them whoever owns the lead.
     """
     query = query.where(Lead.organization_id == current.organization_id, Lead.deleted_at.is_(None))
     if owners is not None:
         if current.can(MENU, "assign"):
-            query = query.where(or_(Lead.owner_user_id.in_(owners), Lead.owner_user_id.is_(None)))
+            condition = or_(Lead.owner_user_id.in_(owners), Lead.owner_user_id.is_(None))
         else:
-            query = query.where(Lead.owner_user_id.in_(owners))
-    return query
+            condition = Lead.owner_user_id.in_(owners)
+        if sees_partner_leads(current):
+            condition = or_(condition, Lead.partner_id.is_not(None))
+        query = query.where(condition)
+    return query.where(*partner_filter(current))
 
 
 async def get_lead(session: AsyncSession, current: CurrentUser, lead_id: uuid.UUID) -> Lead:
@@ -214,9 +233,13 @@ async def to_detail(session: AsyncSession, current: CurrentUser, lead: Lead) -> 
                 status_color=other.status.color,
                 owner=other.owner.full_name if other.owner else None,
                 created_at=other.created_at,
-                visible=owners is None
-                or other.owner_user_id in owners
-                or (other.owner_user_id is None and current.can(MENU, "assign")),
+                visible=(other.partner_id is None or sees_partner_leads(current))
+                and (
+                    owners is None
+                    or other.owner_user_id in owners
+                    or (other.owner_user_id is None and current.can(MENU, "assign"))
+                    or (other.partner_id is not None and sees_partner_leads(current))
+                ),
                 full_name=other.full_name,
             )
             for other in rows
@@ -240,6 +263,28 @@ async def to_detail(session: AsyncSession, current: CurrentUser, lead: Lead) -> 
         response_time_seconds=lead.response_time_seconds,
         other_enquiries=others,
         duplicate_of=duplicate_of,
+        partner=await _partner_badge(session, lead),
+    )
+
+
+async def _partner_badge(session: AsyncSession, lead: Lead) -> PartnerBadge | None:
+    """Introduced by: the badge for a lead a B2B partner holds."""
+    if lead.partner_id is None:
+        return None
+    partner = await session.get(Partner, lead.partner_id)
+    if partner is None:
+        return None
+    engagement = (
+        await session.get(PartnerEngagement, lead.partner_engagement_id)
+        if lead.partner_engagement_id
+        else None
+    )
+    return PartnerBadge(
+        partner_id=partner.id,
+        code=partner.code,
+        name=partner.legal_name,
+        engagement=ENGAGEMENT_LABEL.get(engagement.engagement_type) if engagement else None,
+        registered_at=lead.partner_registered_at,
     )
 
 
@@ -513,11 +558,26 @@ async def change_status(
     return await get_lead(session, current, lead.id)
 
 
+async def _works_partner_leads(session: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Whether this user's role has the Partner Clients right."""
+    user = await session.get(User, user_id)
+    if user is None:
+        return False
+    rights = await load_rights(session, user.role)
+    return bool(rights.get(PARTNER_MENU) and rights[PARTNER_MENU].allows("view"))
+
+
 async def _assign(
     session: AsyncSession, current: CurrentUser, lead: Lead, owner_id: uuid.UUID | None, reason: str
 ) -> bool:
     if owner_id == lead.owner_user_id:
         return False
+    if lead.partner_id and owner_id and not await _works_partner_leads(session, owner_id):
+        raise invalid(
+            "not_b2b_user",
+            "Partner clients can only be given to Super Admins, Administrators or "
+            "Partnerships Managers.",
+        )
     now = now_utc()
     session.add(
         LeadAssignment(

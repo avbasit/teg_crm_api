@@ -21,7 +21,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import CITEXT, INET, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, CITEXT, INET, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UuidPrimaryKeyMixin
@@ -257,6 +257,38 @@ class AgreementCommission(UuidPrimaryKeyMixin, TimestampMixin, Base):
     rate_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     currency: Mapped[str | None] = mapped_column(String(3))
     notes: Mapped[str | None] = mapped_column(Text)
+
+
+class PartnerClientRegistration(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """A client a partner registered: attributed to them, or a claim on an existing client."""
+
+    __tablename__ = "partner_client_registrations"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    partner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("partners.id", ondelete="CASCADE")
+    )
+    engagement_id: Mapped[uuid.UUID] = _fk("partner_engagements.id")
+    program_id: Mapped[uuid.UUID] = _fk("programs.id")
+    lead_id: Mapped[uuid.UUID | None] = _fk("leads.id")
+    matched_lead_id: Mapped[uuid.UUID | None] = _fk("leads.id")
+    name_match_lead_id: Mapped[uuid.UUID | None] = _fk("leads.id")
+    client_name: Mapped[str] = mapped_column(Text)
+    phone_e164: Mapped[str | None] = mapped_column(Text)
+    email: Mapped[str | None] = mapped_column(CITEXT)
+    nationality: Mapped[str | None] = mapped_column(Text)
+    residence_country: Mapped[str | None] = mapped_column(Text)
+    budget_text: Mapped[str | None] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
+    match_keys: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    outcome: Mapped[str] = mapped_column(Text)
+    resolution: Mapped[str | None] = mapped_column(Text)
+    resolution_reason: Mapped[str | None] = mapped_column(Text)
+    resolved_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    declaration_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    registered_by_partner_user_id: Mapped[uuid.UUID | None] = _fk("partner_users.id")
 
 
 class EmailLog(Base):

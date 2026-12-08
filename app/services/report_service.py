@@ -50,7 +50,7 @@ from app.schemas.reports import (
 )
 from app.schemas.users import UserRef
 from app.services.access import CurrentUser, visible_user_ids
-from app.services.lead_service import now_utc
+from app.services.lead_service import now_utc, partner_filter
 
 PIPELINE = "dashboard.pipeline"
 PRODUCTIVITY = "dashboard.productivity"
@@ -161,6 +161,7 @@ def _lead_base(current: CurrentUser, owners: set[uuid.UUID] | None, f: ReportFil
         Lead.deleted_at.is_(None),
         *_people_filter(Lead.owner_user_id, owners, f),
         *_campaign_filter(f),
+        *partner_filter(current),
     ]
 
 
@@ -429,6 +430,7 @@ async def productivity(
         Lead.deleted_at.is_(None),
         *_people_filter(Lead.owner_user_id, owners, f),
         *lead_scope,
+        *partner_filter(current),
     ]
 
     def first_contacts(start: datetime, end: datetime) -> Select[Any]:

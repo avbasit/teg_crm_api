@@ -108,6 +108,16 @@ class Enquiry(BaseModel):
     full_name: str | None = None
 
 
+class PartnerBadge(BaseModel):
+    """Introduced by: the B2B partner credited with this client."""
+
+    partner_id: uuid.UUID
+    code: str
+    name: str | None
+    engagement: str | None
+    registered_at: datetime | None
+
+
 class LeadDetail(LeadListItem):
     """Lead drawer: every field plus the person's other enquiries."""
 
@@ -127,6 +137,9 @@ class LeadDetail(LeadListItem):
     other_enquiries: list[Enquiry]
     duplicate_of: Enquiry | None = Field(
         default=None, description="The person's first enquiry, when this lead is a duplicate."
+    )
+    partner: PartnerBadge | None = Field(
+        default=None, description="Introduced by this B2B partner (B2B roles only see these)."
     )
 
 

@@ -22,11 +22,13 @@ from app.schemas.partners import (
     AgreementOut,
     ApplicationOut,
     ApplicationUpdate,
+    ClientRegister,
     CommissionRow,
     DocumentOut,
     EmailIn,
     EngagementOut,
     GenerateIn,
+    PartnerClientOut,
     PartnerLogin,
     PartnerMe,
     PartnerProgramOut,
@@ -37,7 +39,12 @@ from app.schemas.partners import (
     UploadStart,
     UploadTicketOut,
 )
-from app.services import b2b_service, partner_auth_service, partner_service
+from app.services import (
+    b2b_service,
+    partner_auth_service,
+    partner_client_service,
+    partner_service,
+)
 from app.services.partner_auth_service import PartnerContext
 from app.services.partner_service import UploadTicket
 
@@ -355,3 +362,41 @@ async def dev_drive_upload(upload_id: str, request: Request) -> dict[str, object
         raise AppError(404, "not_found", "Not found.")
     file = drive.receive(f"fake-drive://{upload_id}", await request.body())
     return {"id": file.id, "name": file.name, "mimeType": file.mime_type, "size": str(file.size)}
+
+
+# --- Clients (phase B2) ------------------------------------------------------------------------
+
+
+@router.get(
+    "/clients", response_model=list[PartnerClientOut], responses=ERRORS, summary="My clients"
+)
+async def my_clients(partner: PartnerDep, session: DbSession) -> list[PartnerClientOut]:
+    """Clients I registered, newest first."""
+    rows = await partner_client_service.partner_clients(session, partner)
+    return [PartnerClientOut.model_validate(r) for r in rows]
+
+
+@router.post(
+    "/clients", response_model=PartnerClientOut, status_code=status.HTTP_201_CREATED,
+    responses=ERRORS, summary="Register a client",
+)  # fmt: skip
+async def register_client(
+    body: ClientRegister, request: Request, partner: PartnerDep, session: DbSession
+) -> PartnerClientOut:
+    """Register a client.
+
+    `status` is `registered`, or `already_registered` when TEG already has this person
+    (no details of the existing record are shared). 409 `already_yours` if you registered
+    them before.
+    """
+    registration = await partner_client_service.register(
+        session, request, partner,
+        partner_client_service.ClientIn(
+            full_name=body.full_name, phone=body.phone, email=body.email,
+            nationality=body.nationality, residence_country=body.residence_country,
+            program_id=body.program_id, engagement_id=body.engagement_id,
+            budget=body.budget, notes=body.notes,
+        ),
+    )  # fmt: skip
+    rows = await partner_client_service.partner_clients(session, partner)
+    return PartnerClientOut.model_validate(next(r for r in rows if r["id"] == registration.id))

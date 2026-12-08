@@ -20,6 +20,8 @@ from app.schemas.partners import (
     ApplicationRow,
     B2BSettingsOut,
     B2BSettingsUpdate,
+    ClaimOut,
+    ClaimResolve,
     ConnectionCheckOut,
     CountersignComplete,
     CountersignStart,
@@ -32,11 +34,13 @@ from app.schemas.partners import (
     RateOut,
     RatesOut,
     ReasonIn,
+    StaffClientPage,
+    StaffClientRow,
     TemplateIn,
     TemplateOut,
     UploadTicketOut,
 )
-from app.services import b2b_service, partner_service
+from app.services import b2b_service, partner_client_service, partner_service
 
 router = APIRouter(tags=["b2b"])
 
@@ -421,3 +425,55 @@ async def update_b2b_settings(
 async def connection_check(current: CurrentUserDep, session: DbSession) -> ConnectionCheckOut:
     """Create and remove a test folder in the B2B Drive folder, and email you a test message."""
     return ConnectionCheckOut.model_validate(await b2b_service.connection_check(session, current))
+
+
+# --- Partner clients and duplicate claims (phase B2) ---------------------------------------
+
+
+@router.get(
+    "/b2b/clients", response_model=StaffClientPage, responses=ERRORS,
+    dependencies=[RequirePermission("b2b.clients", "view")], summary="Partner clients",
+)  # fmt: skip
+async def partner_clients(
+    current: CurrentUserDep, session: DbSession,
+    partner_id: uuid.UUID | None = None, program_id: uuid.UUID | None = None,
+    search: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=25, ge=1, le=100), offset: int = Query(default=0, ge=0),
+) -> StaffClientPage:  # fmt: skip
+    """Every partner-registered lead (the Partnerships queue), newest first."""
+    items, total = await partner_client_service.staff_clients(
+        session, current, partner_id=partner_id, program_id=program_id, search=search,
+        limit=limit, offset=offset,
+    )  # fmt: skip
+    return StaffClientPage(items=[StaffClientRow.model_validate(i) for i in items], total=total)
+
+
+@router.get(
+    "/b2b/duplicates", response_model=list[ClaimOut], responses=ERRORS,
+    dependencies=[RequirePermission("b2b.duplicates", "view")], summary="Duplicate claims",
+)  # fmt: skip
+async def duplicate_claims(
+    current: CurrentUserDep, session: DbSession,
+    state: Literal["pending", "resolved", "all"] = "pending",
+) -> list[ClaimOut]:  # fmt: skip
+    """Registrations that matched a client TEG or another partner already has."""
+    return [
+        ClaimOut.model_validate(c)
+        for c in await partner_client_service.claims(session, current, state)
+    ]
+
+
+@router.post(
+    "/b2b/duplicates/{registration_id}/resolve", status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS, dependencies=[RequirePermission("b2b.duplicates", "edit")],
+    summary="Resolve a claim",
+)  # fmt: skip
+async def resolve_claim(
+    registration_id: uuid.UUID, body: ClaimResolve, request: Request, current: CurrentUserDep,
+    session: DbSession,
+) -> Response:  # fmt: skip
+    """Confirm the first holder, or override (the claimant gets the client; reason required)."""
+    await partner_client_service.resolve_claim(
+        session, request, current, registration_id, body.action, body.reason
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
