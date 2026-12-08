@@ -186,7 +186,7 @@ async def documents_of(session: AsyncSession, partner_id: uuid.UUID) -> list[Par
 
 
 async def active_programs(session: AsyncSession, organization_id: uuid.UUID) -> list[Program]:
-    """Programmes a partner can choose (active, excluding Business Formation)."""
+    """Programmes a partner can choose: active, offered to partners, not Business Formation."""
     return list(
         (
             await session.scalars(
@@ -195,6 +195,7 @@ async def active_programs(session: AsyncSession, organization_id: uuid.UUID) -> 
                     Program.organization_id == organization_id,
                     Program.is_active.is_(True),
                     Program.is_business_formation.is_(False),
+                    Program.offered_to_partners.is_(True),
                 )
                 .order_by(Program.name)
             )

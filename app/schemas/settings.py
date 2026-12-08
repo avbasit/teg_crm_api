@@ -143,6 +143,9 @@ class ProgramOut(ApiModel):
     is_business_formation: bool = Field(
         description="Leads on this programme get the Business Formation tab."
     )
+    offered_to_partners: bool = Field(
+        default=True, description="Partners can choose it; it has commission rates."
+    )
 
 
 class ProgramCreate(BaseModel):
@@ -152,6 +155,7 @@ class ProgramCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     country: str | None = Field(default=None, max_length=60)
     is_business_formation: bool = False
+    offered_to_partners: bool = True
 
 
 class ProgramUpdate(BaseModel):
@@ -161,6 +165,7 @@ class ProgramUpdate(BaseModel):
     country: str | None = Field(default=None, max_length=60)
     is_active: bool | None = None
     is_business_formation: bool | None = None
+    offered_to_partners: bool | None = None
 
 
 class MarketOut(ApiModel):

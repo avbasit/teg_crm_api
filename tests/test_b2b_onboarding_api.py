@@ -676,3 +676,32 @@ async def test_drive_setup_problem_is_a_clear_error_not_a_crash(
             saved_env
         )
         drive_module.use_drive(None)
+
+
+async def test_programmes_not_offered_to_partners_are_hidden(client, fakes, programmes, make_user):
+    """Programmes switched off for partners stay in the CRM but not in the portal (8 Dec 2026)."""
+    _drive, email = fakes
+    admin = await make_user("administrator")
+    await staff_sign_in(client, admin)
+    withdrawn = await client.patch(
+        f"/api/v1/settings/programs/{programmes[1]}", json={"offered_to_partners": False}
+    )
+    assert withdrawn.status_code == 200 and withdrawn.json()["offered_to_partners"] is False
+    rate_programmes = (await client.get("/api/v1/settings/b2b-commissions")).json()["programmes"]
+    assert programmes[0] in {p["id"] for p in rate_programmes}
+    assert programmes[1] not in {p["id"] for p in rate_programmes}
+    all_programmes = (await client.get("/api/v1/settings/programs")).json()
+    assert programmes[1] in {p["id"] for p in all_programmes}  # still in the CRM
+    codes = {p["code"] for p in all_programmes if p["offered_to_partners"]}
+    assert {"PT_GV", "AE_GV", "AU_SKILLED"} <= codes  # added by migration 0013
+    assert not {"CA_SUV", "CBI_RBI", "UK_INNOVATOR"} & codes
+
+    await new_partner(client, email)
+    offered = {
+        p["id"] for p in (await client.get("/api/v1/partner/application")).json()["programmes"]
+    }
+    assert programmes[0] in offered and programmes[1] not in offered
+    refused = await client.put(
+        "/api/v1/partner/application", json={"engagements": {"b2b_collaborator": [programmes[1]]}}
+    )
+    assert refused.status_code == 422 and refused.json()["code"] == "invalid_programme"

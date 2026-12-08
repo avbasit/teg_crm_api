@@ -79,3 +79,5 @@ class Program(UuidPrimaryKeyMixin, TimestampMixin, Base):
     country: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_business_formation: Mapped[bool] = mapped_column(Boolean, default=False)
+    offered_to_partners: Mapped[bool] = mapped_column(Boolean, default=True)
+    """Shown to B2B partners and on the Commission Rates page."""
