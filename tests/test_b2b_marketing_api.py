@@ -162,3 +162,50 @@ async def test_large_files_download_in_parts_and_staff_can_withdraw(
 async def test_marketing_page_rights(client, make_user, fakes):  # noqa: F811
     await as_staff(client, await make_user("agent"))
     assert (await client.get("/api/v1/b2b/marketing")).status_code == 403
+
+
+async def test_upload_through_the_relay_when_google_is_blocked(client, world, make_user, fakes):  # noqa: F811
+    _drive, _email = fakes
+    await as_staff(client, await make_user("partnerships_manager"))
+    data = b"%PDF-1.4\n" + b"r" * (300 * 1024)
+    ticket = (
+        await client.post(
+            "/api/v1/b2b/marketing/uploads",
+            json={
+                "program_id": world["programmes"][0],
+                "kind": "flyer",
+                "file_name": "Relayed.pdf",
+                "mime_type": "application/pdf",
+                "size_bytes": len(data),
+            },
+        )
+    ).json()
+    session = f"fake-drive://{ticket['upload_url'].rsplit('/', 1)[-1]}"
+    relay = "/api/v1/b2b/drive-relay"
+    octet = {"Content-Type": "application/octet-stream", "X-Drive-Upload-Url": session}
+    status = await client.put(relay, params={"start": 0, "total": len(data)}, headers=octet)
+    assert status.json() == {"done": False, "file_id": None, "received": 0}
+    half = 256 * 1024
+    first = await client.put(
+        relay, params={"start": 0, "total": len(data)}, headers=octet, content=data[:half]
+    )
+    assert first.json()["received"] == half
+    last = await client.put(
+        relay, params={"start": half, "total": len(data)}, headers=octet, content=data[half:]
+    )
+    assert last.json()["done"] is True
+    done = await client.post(
+        "/api/v1/b2b/marketing/uploads/complete",
+        json={"document_id": ticket["document_id"], "drive_file_id": last.json()["file_id"]},
+    )
+    assert done.status_code == 204, done.text
+
+    evil = await client.put(
+        relay,
+        params={"start": 0, "total": 10},
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Drive-Upload-Url": "https://example.com/x",
+        },
+    )
+    assert evil.status_code == 422 and evil.json()["code"] == "invalid_upload_url"

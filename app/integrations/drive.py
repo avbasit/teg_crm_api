@@ -54,6 +54,22 @@ class DriveFile:
     md5: str | None = None
 
 
+@dataclass
+class ChunkResult:
+    """Where a resumable upload stands after a relayed chunk (or a status check)."""
+
+    done: bool
+    file_id: str | None
+    received: int
+
+
+def is_upload_url(url: str) -> bool:
+    """Only Google resumable-upload sessions (or the local fake) may be relayed."""
+    if url.startswith("fake-drive://"):
+        return True
+    return url.startswith(f"{UPLOAD}/files?") and "upload_id=" in url
+
+
 class DriveApi(Protocol):
     """What the CRM needs from Drive (real client and fake both provide it)."""
 
@@ -71,6 +87,9 @@ class DriveApi(Protocol):
     async def download_range(self, file_id: str, start: int, end: int) -> bytes: ...  # noqa: D102
     async def list_in_folders(self, folder_ids: list[str]) -> list[DriveFile]: ...  # noqa: D102
     async def delete(self, file_id: str) -> None: ...  # noqa: D102
+    async def upload_chunk(  # noqa: D102
+        self, upload_url: str, data: bytes, start: int, total: int
+    ) -> ChunkResult: ...
 
 
 def _b64(data: bytes) -> str:
@@ -321,6 +340,12 @@ class GoogleDrive:
             if not page:
                 return files
 
+    async def upload_chunk(
+        self, upload_url: str, data: bytes, start: int, total: int
+    ) -> ChunkResult:
+        """Relay part of a browser upload to its resumable session."""
+        return await _google_chunk(upload_url, data, start, total)
+
     async def delete(self, file_id: str) -> None:
         """Move a file or folder to the Shared Drive's bin.
 
@@ -330,6 +355,29 @@ class GoogleDrive:
         await self._request(
             "PATCH", f"{API}/files/{file_id}", params={"fields": "id"}, json={"trashed": True}
         )
+
+
+async def _google_chunk(upload_url: str, data: bytes, start: int, total: int) -> ChunkResult:
+    """Send part of a file to a resumable session from the server.
+
+    With no data it only asks how much Google has. Used when the browser can't reach
+    Google directly (a firewall, an extension, or a CORS failure).
+    """
+    if not is_upload_url(upload_url):
+        raise DriveError("Not a Google Drive upload address.")
+    span = f"bytes {start}-{start + len(data) - 1}/{total}" if data else f"bytes */{total}"
+    try:
+        async with httpx.AsyncClient(timeout=60) as http:
+            response = await http.put(upload_url, content=data, headers={"Content-Range": span})
+    except httpx.HTTPError as exc:
+        raise DriveError(f"Couldn't reach Google Drive: {exc}") from exc
+    if response.status_code in (200, 201):
+        return ChunkResult(done=True, file_id=response.json().get("id"), received=total)
+    if response.status_code == 308:
+        received = response.headers.get("range", "")  # "bytes=0-1234"
+        upto = int(received.rsplit("-", 1)[-1]) + 1 if "-" in received else 0
+        return ChunkResult(done=False, file_id=None, received=upto)
+    raise DriveError(f"Drive upload failed ({response.status_code}): {response.text[:300]}")
 
 
 class FakeDrive:
@@ -345,6 +393,8 @@ class FakeDrive:
         self.folders: dict[str, tuple[str, str]] = {root_folder_id: ("Root", "")}
         self.files: dict[str, tuple[DriveFile, bytes]] = {}
         self.sessions: dict[str, tuple[str, str, int, str]] = {}
+        self.partial: dict[str, bytearray] = {}
+        self.completed: dict[str, str] = {}
 
     @property
     def root_folder_id(self) -> str:
@@ -406,6 +456,26 @@ class FakeDrive:
     def drop(self, name: str, mime_type: str, data: bytes, parent_id: str) -> DriveFile:
         """Put a file in a folder directly, as someone using Drive would (tests)."""
         return self._store(name, mime_type, data, parent_id)
+
+    async def upload_chunk(
+        self, upload_url: str, data: bytes, start: int, total: int
+    ) -> ChunkResult:
+        """Relay part of an upload, as Google's resumable sessions behave."""
+        session_id = upload_url.removeprefix("fake-drive://")
+        if session_id in self.completed:
+            return ChunkResult(done=True, file_id=self.completed[session_id], received=total)
+        if session_id not in self.sessions:
+            raise DriveError("Upload session not found.")
+        buffer = self.partial.setdefault(session_id, bytearray())
+        if data:
+            if start != len(buffer):
+                raise DriveError("Chunk out of order.")
+            buffer.extend(data)
+        if data and len(buffer) == total:
+            file = self.receive(upload_url, bytes(buffer))
+            self.completed[session_id] = file.id
+            return ChunkResult(done=True, file_id=file.id, received=total)
+        return ChunkResult(done=False, file_id=None, received=len(buffer))
 
     async def delete(self, file_id: str) -> None:
         """Forget a file or folder."""

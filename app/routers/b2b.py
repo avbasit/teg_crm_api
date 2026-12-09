@@ -20,6 +20,7 @@ from app.routers.partner import (
     build_application,
     file_response,
     part_response,
+    relay_chunk,
     ticket_out,
 )
 from app.schemas.partners import (
@@ -32,6 +33,7 @@ from app.schemas.partners import (
     CountersignComplete,
     CountersignStart,
     DocumentRequestIn,
+    DriveRelayOut,
     MarketingUploadComplete,
     MarketingUploadStart,
     MilestoneIn,
@@ -781,6 +783,19 @@ async def marketing_file(
     return part_response(
         await partner_marketing_service.staff_download(session, current, material_id, part)
     )
+
+
+@router.put(
+    "/b2b/drive-relay", response_model=DriveRelayOut, responses=ERRORS, include_in_schema=False
+)
+async def staff_drive_relay(
+    request: Request,
+    current: CurrentUserDep,
+    start: Annotated[int, Query(ge=0)],
+    total: Annotated[int, Query(gt=0)],
+) -> DriveRelayOut:
+    """Upload fallback for staff (marketing material, countersigned agreements)."""
+    return await relay_chunk(request, start, total)
 
 
 # Declared last: the specific /countersign-upload and /countersigned routes must match first.

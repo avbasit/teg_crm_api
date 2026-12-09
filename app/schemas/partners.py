@@ -734,3 +734,11 @@ class MarketingUploadComplete(BaseModel):
 
     document_id: uuid.UUID
     drive_file_id: str = Field(min_length=1, max_length=200)
+
+
+class DriveRelayOut(BaseModel):
+    """Where a relayed upload stands (`PUT .../drive-relay`)."""
+
+    done: bool
+    file_id: str | None
+    received: int

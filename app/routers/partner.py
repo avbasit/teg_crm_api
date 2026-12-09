@@ -15,7 +15,7 @@ from app.core.config import get_settings
 from app.core.database import DbSession
 from app.core.errors import AppError
 from app.dependencies import PartnerDep
-from app.integrations.drive import FakeDrive, get_drive
+from app.integrations.drive import DriveError, FakeDrive, get_drive, is_upload_url
 from app.models.organization import Organization
 from app.models.partners import Partner
 from app.schemas.common import ErrorResponse
@@ -27,6 +27,7 @@ from app.schemas.partners import (
     ClientRegister,
     CommissionRow,
     DocumentOut,
+    DriveRelayOut,
     EmailIn,
     EngagementCommissions,
     EngagementOut,
@@ -630,3 +631,39 @@ async def marketing_file(
     return part_response(
         await partner_marketing_service.partner_download(session, partner, material_id, part)
     )
+
+
+# --- Upload relay ------------------------------------------------------------------------------
+
+RELAY_MAX_BYTES = 4 * 1024 * 1024  # under Vercel's ~4.5 MB request cap
+
+
+async def relay_chunk(request: Request, start: int, total: int) -> DriveRelayOut:
+    """Pass one part of a browser upload on to its Google Drive session.
+
+    The browser sends files straight to Google; when that is blocked (a firewall, a
+    browser extension, a CORS failure) it falls back to sending parts through here. The
+    session address must be a Google resumable-upload URL, so nothing else can be reached.
+    """
+    upload_url = request.headers.get("x-drive-upload-url", "")
+    if not is_upload_url(upload_url):
+        raise AppError(422, "invalid_upload_url", "That isn't a Google Drive upload address.")
+    data = await request.body()
+    if len(data) > RELAY_MAX_BYTES or start + len(data) > total:
+        raise AppError(422, "chunk_too_large", "That part of the file is too large.")
+    try:
+        result = await get_drive().upload_chunk(upload_url, data, start, total)
+    except DriveError as exc:
+        raise partner_service.drive_unavailable(exc) from exc
+    return DriveRelayOut(done=result.done, file_id=result.file_id, received=result.received)
+
+
+@router.put("/drive-relay", response_model=DriveRelayOut, responses=ERRORS, include_in_schema=False)
+async def partner_drive_relay(
+    request: Request,
+    partner: PartnerDep,
+    start: Annotated[int, Query(ge=0)],
+    total: Annotated[int, Query(gt=0)],
+) -> DriveRelayOut:
+    """Upload fallback for partners (see :func:`relay_chunk`)."""
+    return await relay_chunk(request, start, total)
