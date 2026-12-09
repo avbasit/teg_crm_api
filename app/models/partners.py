@@ -69,6 +69,8 @@ class Partner(UuidPrimaryKeyMixin, TimestampMixin, Base):
     """End of the 30-day notice period."""
     terminated_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
     termination_clients: Mapped[str | None] = mapped_column(Text)
+    marketing_terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    marketing_terms_accepted_by: Mapped[uuid.UUID | None] = _fk("partner_users.id")
     """keep (clients stay credited) or release (handed back to TEG)."""
 
 
@@ -322,6 +324,40 @@ class PartnerDocumentRequest(UuidPrimaryKeyMixin, TimestampMixin, Base):
     requested_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
     fulfilled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MarketingMaterial(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """A flyer or process flow PDF for one programme (stored on the B2B Shared Drive)."""
+
+    __tablename__ = "marketing_materials"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    program_id: Mapped[uuid.UUID] = _fk("programs.id")
+    kind: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    file_name: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    md5: Mapped[str | None] = mapped_column(Text)
+    drive_file_id: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, default="pending")
+    source: Mapped[str] = mapped_column(Text)
+    uploaded_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MarketingDownload(UuidPrimaryKeyMixin, Base):
+    """A partner downloaded a piece of marketing material."""
+
+    __tablename__ = "marketing_downloads"
+
+    material_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("marketing_materials.id", ondelete="CASCADE")
+    )
+    partner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("partners.id", ondelete="CASCADE")
+    )
+    partner_user_id: Mapped[uuid.UUID | None] = _fk("partner_users.id")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class EmailLog(Base):

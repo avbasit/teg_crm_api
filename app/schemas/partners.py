@@ -672,3 +672,65 @@ class OptionalReasonIn(BaseModel):
 
 for _model in (AgreementOut, EngagementOut, ApplicationOut, PartnerProfileOut):
     _model.model_rebuild()
+
+
+# --- Marketing material ------------------------------------------------------------------------
+
+MarketingKind = Literal["flyer", "process_flow"]
+
+
+class MarketingMaterialOut(BaseModel):
+    """A flyer or process flow PDF."""
+
+    id: uuid.UUID
+    kind: MarketingKind
+    title: str
+    file_name: str
+    size_bytes: int | None
+    source: Literal["upload", "drive"]
+    updated_at: datetime
+    downloads: int = 0
+
+
+class MarketingProgrammeOut(BaseModel):
+    """A programme and its material."""
+
+    id: uuid.UUID
+    name: str
+    folder_url: str | None = None
+    materials: list[MarketingMaterialOut]
+
+
+class StaffMarketingOut(BaseModel):
+    """`GET /b2b/marketing`: every programme's material (Drive is checked first)."""
+
+    synced_at: datetime | None
+    problem: str | None
+    folder_url: str | None
+    max_file_mb: int
+    programmes: list[MarketingProgrammeOut]
+
+
+class PartnerMarketingOut(BaseModel):
+    """`GET /partner/marketing`: material for the partner's programmes."""
+
+    terms: list[str]
+    terms_accepted_at: datetime | None
+    programmes: list[MarketingProgrammeOut]
+
+
+class MarketingUploadStart(BaseModel):
+    """Announce a PDF for a programme."""
+
+    program_id: uuid.UUID
+    kind: MarketingKind
+    file_name: str = Field(max_length=255)
+    mime_type: str = Field(max_length=100)
+    size_bytes: int = Field(gt=0)
+
+
+class MarketingUploadComplete(BaseModel):
+    """The Drive file ID Google returned."""
+
+    document_id: uuid.UUID
+    drive_file_id: str = Field(min_length=1, max_length=200)

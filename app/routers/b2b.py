@@ -6,7 +6,7 @@ Partnerships Manager hold them.
 """
 
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response, status
 
@@ -15,7 +15,13 @@ from app.core.errors import forbidden, invalid
 from app.dependencies import CurrentUserDep, RequirePermission
 from app.models.organization import Organization
 from app.models.partners import CommissionRate
-from app.routers.partner import ERRORS, build_application, file_response, ticket_out
+from app.routers.partner import (
+    ERRORS,
+    build_application,
+    file_response,
+    part_response,
+    ticket_out,
+)
 from app.schemas.partners import (
     ApplicationRow,
     B2BSettingsOut,
@@ -26,6 +32,8 @@ from app.schemas.partners import (
     CountersignComplete,
     CountersignStart,
     DocumentRequestIn,
+    MarketingUploadComplete,
+    MarketingUploadStart,
     MilestoneIn,
     NoteIn,
     OptionalReasonIn,
@@ -42,6 +50,7 @@ from app.schemas.partners import (
     SharedUpdateIn,
     StaffClientPage,
     StaffClientRow,
+    StaffMarketingOut,
     TemplateIn,
     TemplateOut,
     UploadTicketOut,
@@ -50,6 +59,7 @@ from app.services import (
     annex_service,
     b2b_service,
     partner_client_service,
+    partner_marketing_service,
     partner_service,
     partner_tracking_service,
 )
@@ -666,6 +676,111 @@ async def annex_countersigned(
         session, request, current, annex_id, body.document_id, body.drive_file_id
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Marketing material ------------------------------------------------------------------------
+
+
+@router.get(
+    "/b2b/marketing",
+    response_model=StaffMarketingOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.marketing", "view")],
+    summary="Marketing material per programme",
+)
+async def marketing(current: CurrentUserDep, session: DbSession) -> StaffMarketingOut:
+    """Every programme's flyers and process flow documents (Drive is checked every 5 min)."""
+    return StaffMarketingOut.model_validate(
+        await partner_marketing_service.staff_overview(session, current)
+    )
+
+
+@router.post(
+    "/b2b/marketing/sync",
+    response_model=StaffMarketingOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.marketing", "edit")],
+    summary="Check Drive now",
+)
+async def marketing_sync(current: CurrentUserDep, session: DbSession) -> StaffMarketingOut:
+    """Pick up files added, changed or removed in the Drive folders right away."""
+    return StaffMarketingOut.model_validate(
+        await partner_marketing_service.staff_overview(session, current, force=True)
+    )
+
+
+@router.post(
+    "/b2b/marketing/uploads",
+    response_model=UploadTicketOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.marketing", "create")],
+    summary="Start a marketing material upload",
+)
+async def marketing_upload(
+    body: MarketingUploadStart, request: Request, current: CurrentUserDep, session: DbSession
+) -> UploadTicketOut:
+    """Open a Drive upload in the programme's Flyers or Process flow folder."""
+    ticket = await partner_marketing_service.start_upload(
+        session,
+        request,
+        current,
+        program_id=body.program_id,
+        kind=body.kind,
+        file_name=body.file_name,
+        mime_type=body.mime_type,
+        size_bytes=body.size_bytes,
+    )
+    return ticket_out(ticket)
+
+
+@router.post(
+    "/b2b/marketing/uploads/complete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.marketing", "create")],
+    summary="Finish a marketing material upload",
+)
+async def marketing_upload_complete(
+    body: MarketingUploadComplete, request: Request, current: CurrentUserDep, session: DbSession
+) -> Response:
+    """Check the PDF, publish it, and email partners who have that programme."""
+    await partner_marketing_service.complete_upload(
+        session, request, current, body.document_id, body.drive_file_id
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete(
+    "/b2b/marketing/{material_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.marketing", "delete")],
+    summary="Withdraw marketing material",
+)
+async def marketing_remove(
+    material_id: uuid.UUID, request: Request, current: CurrentUserDep, session: DbSession
+) -> Response:
+    """Partners stop seeing it; the file goes to the Drive bin (recoverable for 30 days)."""
+    await partner_marketing_service.remove(session, request, current, material_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/b2b/marketing/{material_id}/file",
+    responses=ERRORS,
+    dependencies=[RequirePermission("b2b.marketing", "view")],
+    summary="Preview marketing material",
+)
+async def marketing_file(
+    material_id: uuid.UUID,
+    current: CurrentUserDep,
+    session: DbSession,
+    part: Annotated[int, Query(ge=0)] = 0,
+) -> Response:
+    """One part of the PDF (header ``X-Parts`` says how many there are)."""
+    return part_response(
+        await partner_marketing_service.staff_download(session, current, material_id, part)
+    )
 
 
 # Declared last: the specific /countersign-upload and /countersigned routes must match first.

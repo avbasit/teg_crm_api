@@ -13,6 +13,7 @@ Tests and local runs use :class:`FakeDrive` (in memory), chosen by :func:`get_dr
 """
 
 import base64
+import hashlib
 import json
 import time
 import uuid
@@ -50,6 +51,7 @@ class DriveFile:
     mime_type: str
     size: int
     parents: list[str]
+    md5: str | None = None
 
 
 class DriveApi(Protocol):
@@ -66,6 +68,8 @@ class DriveApi(Protocol):
     ) -> str: ...
     async def get_file(self, file_id: str) -> DriveFile: ...  # noqa: D102
     async def download(self, file_id: str) -> bytes: ...  # noqa: D102
+    async def download_range(self, file_id: str, start: int, end: int) -> bytes: ...  # noqa: D102
+    async def list_in_folders(self, folder_ids: list[str]) -> list[DriveFile]: ...  # noqa: D102
     async def delete(self, file_id: str) -> None: ...  # noqa: D102
 
 
@@ -80,6 +84,7 @@ def _file(data: dict[str, Any]) -> DriveFile:
         mime_type=data.get("mimeType", ""),
         size=int(data.get("size") or 0),
         parents=list(data.get("parents") or []),
+        md5=data.get("md5Checksum"),
     )
 
 
@@ -276,6 +281,46 @@ class GoogleDrive:
         response = await self._request("GET", f"{API}/files/{file_id}", params={"alt": "media"})
         return response.content
 
+    async def download_range(self, file_id: str, start: int, end: int) -> bytes:
+        """Bytes ``start``..``end`` (inclusive) of the file."""
+        response = await self._request(
+            "GET",
+            f"{API}/files/{file_id}",
+            params={"alt": "media"},
+            headers={"Range": f"bytes={start}-{end}"},
+        )
+        return response.content
+
+    async def list_in_folders(self, folder_ids: list[str]) -> list[DriveFile]:
+        """Files (not folders, not in the bin) directly inside any of these folders.
+
+        Asks for up to 40 folders per request, so a sync stays a handful of calls.
+        """
+        files: list[DriveFile] = []
+        for start in range(0, len(folder_ids), 40):
+            files += await self._list(folder_ids[start : start + 40])
+        return files
+
+    async def _list(self, folder_ids: list[str]) -> list[DriveFile]:
+        parents = " or ".join(f"'{folder_id}' in parents" for folder_id in folder_ids)
+        files: list[DriveFile] = []
+        page: str | None = None
+        while True:
+            params = {
+                "q": f"({parents}) and trashed = false and mimeType != '{FOLDER_MIME}'",
+                "fields": f"nextPageToken,files({FILE_FIELDS})",
+                "includeItemsFromAllDrives": "true",
+                "corpora": "allDrives",
+                "pageSize": "200",
+            }
+            if page:
+                params["pageToken"] = page
+            body = (await self._request("GET", f"{API}/files", params=params)).json()
+            files += [_file(item) for item in body.get("files", [])]
+            page = body.get("nextPageToken")
+            if not page:
+                return files
+
     async def delete(self, file_id: str) -> None:
         """Move a file or folder to the Shared Drive's bin.
 
@@ -326,7 +371,10 @@ class FakeDrive:
         return self._store(name, mime_type, data, parent)
 
     def _store(self, name: str, mime_type: str, data: bytes, parent_id: str) -> DriveFile:
-        file = DriveFile(f"file-{uuid.uuid4().hex[:12]}", name, mime_type, len(data), [parent_id])
+        md5 = hashlib.md5(data).hexdigest()  # noqa: S324 - Drive's own checksum, not security
+        file = DriveFile(
+            f"file-{uuid.uuid4().hex[:12]}", name, mime_type, len(data), [parent_id], md5
+        )
         self.files[file.id] = (file, data)
         return file
 
@@ -345,6 +393,19 @@ class FakeDrive:
         if file_id not in self.files:
             raise DriveError("File not found.")
         return self.files[file_id][1]
+
+    async def download_range(self, file_id: str, start: int, end: int) -> bytes:
+        """Part of a stored file."""
+        return (await self.download(file_id))[start : end + 1]
+
+    async def list_in_folders(self, folder_ids: list[str]) -> list[DriveFile]:
+        """Files directly inside any of these folders."""
+        wanted = set(folder_ids)
+        return [f for f, _ in self.files.values() if wanted & set(f.parents)]
+
+    def drop(self, name: str, mime_type: str, data: bytes, parent_id: str) -> DriveFile:
+        """Put a file in a folder directly, as someone using Drive would (tests)."""
+        return self._store(name, mime_type, data, parent_id)
 
     async def delete(self, file_id: str) -> None:
         """Forget a file or folder."""

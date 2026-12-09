@@ -380,7 +380,7 @@ ADMIN_SETTINGS = [
     "settings.b2b",
 ]
 # B2B Partners (7-8 Dec 2026)
-B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates"]
+B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates", "b2b.marketing"]
 MARKETING = ["dashboard.pipeline", "dashboard.productivity", "dashboard.marketing"]
 ALL_LEADS = ["leads.all", "leads.unassigned", "leads.duplicates", "leads.import"]
 

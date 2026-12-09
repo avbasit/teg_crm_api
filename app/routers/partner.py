@@ -5,9 +5,10 @@ the partner always comes from the session, never from the request.
 """
 
 import uuid
+from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -37,6 +38,7 @@ from app.schemas.partners import (
     PartnerClientOut,
     PartnerDashboard,
     PartnerLogin,
+    PartnerMarketingOut,
     PartnerMe,
     PartnerProgramOut,
     PartnerSignup,
@@ -52,6 +54,7 @@ from app.services import (
     b2b_service,
     partner_auth_service,
     partner_client_service,
+    partner_marketing_service,
     partner_service,
     partner_tracking_service,
 )
@@ -571,3 +574,59 @@ async def annex_signed(
         session, partner, annex_id, body.document_id, body.drive_file_id
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Marketing material ------------------------------------------------------------------------
+
+
+def part_response(part: partner_marketing_service.Part) -> Response:
+    """One part of a file; the browser joins the parts (Vercel caps a response at ~4.5 MB)."""
+    return Response(
+        content=part.content,
+        media_type="application/octet-stream",
+        headers={
+            "X-Parts": str(part.parts),
+            "X-File-Name": quote(part.material.file_name),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get(
+    "/marketing", response_model=PartnerMarketingOut, responses=ERRORS, summary="Marketing material"
+)
+async def marketing(partner: PartnerDep, session: DbSession) -> PartnerMarketingOut:
+    """Flyers and process flow documents for the programmes in my active agreements."""
+    return PartnerMarketingOut.model_validate(
+        await partner_marketing_service.partner_view(session, partner)
+    )
+
+
+@router.post(
+    "/marketing/accept-terms",
+    response_model=PartnerMarketingOut,
+    responses=ERRORS,
+    summary="Accept the marketing material terms",
+)
+async def accept_marketing_terms(partner: PartnerDep, session: DbSession) -> PartnerMarketingOut:
+    """Record that I accept the usage terms (needed once before downloading)."""
+    await partner_marketing_service.accept_terms(session, partner)
+    return PartnerMarketingOut.model_validate(
+        await partner_marketing_service.partner_view(session, partner)
+    )
+
+
+@router.get(
+    "/marketing/{material_id}/file", responses=ERRORS, summary="Download marketing material"
+)
+async def marketing_file(
+    material_id: uuid.UUID,
+    partner: PartnerDep,
+    session: DbSession,
+    part: Annotated[int, Query(ge=0)] = 0,
+) -> Response:
+    """One part of the PDF (header ``X-Parts`` says how many there are)."""
+    return part_response(
+        await partner_marketing_service.partner_download(session, partner, material_id, part)
+    )
