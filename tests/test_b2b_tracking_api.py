@@ -341,6 +341,8 @@ async def test_programmes_added_by_annex_amendment(client, world, make_user, fak
     assert again.status_code == 409 and again.json()["code"] == "amendment_pending"
     pdf = await client.get(f"/api/v1/partner/documents/{pending['generated_doc_id']}/file")
     assert pdf.content.startswith(b"%PDF")
+    app = (await client.get("/api/v1/partner/application")).json()
+    assert app["engagements"][0]["agreement"]["amendments"] == []  # not executed yet
 
     ticket = (
         await client.post(
@@ -385,6 +387,15 @@ async def test_programmes_added_by_annex_amendment(client, world, make_user, fak
     assert tab["in_force"]["version"] == 2 and tab["pending"] is None
     assert [v["status"] for v in tab["versions"]] == ["active", "superseded"]
     assert len(tab["programmes"]) == 2
+    # Agreements & details: the executed Annex 1 v2 with both programmes and its PDF.
+    agreement = (await client.get("/api/v1/partner/application")).json()["engagements"][0][
+        "agreement"
+    ]
+    [executed] = agreement["amendments"]
+    assert executed["version"] == 2 and executed["status"] == "active"
+    assert len(executed["rows"]) == 2 and executed["countersigned_doc_id"]
+    copy = await client.get(f"/api/v1/partner/documents/{executed['countersigned_doc_id']}/file")
+    assert copy.status_code == 200
     now_ok = await client.post(
         "/api/v1/partner/clients",
         json={

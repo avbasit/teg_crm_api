@@ -81,9 +81,12 @@ async def build_application(
     documents = await partner_service.documents_of(session, partner.id)
     commissions = await b2b_service.annex_rows(session, [a.id for a in agreements])
 
-    amendments = (
-        await annex_service.staff_annexes(session, [a.id for a in agreements]) if history else {}
-    )
+    amendments = await annex_service.staff_annexes(session, [a.id for a in agreements])
+    if not history:  # the partner sees only amendments signed by both parties
+        amendments = {
+            agreement_id: [a for a in annexes if a["countersigned_doc_id"]]
+            for agreement_id, annexes in amendments.items()
+        }
 
     def agreement_out(agreement: object) -> AgreementOut:
         out = AgreementOut.model_validate(agreement, from_attributes=True)

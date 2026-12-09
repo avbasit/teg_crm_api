@@ -143,7 +143,10 @@ class AgreementOut(BaseModel):
     created_at: datetime
     reviewed_at: datetime | None = None
     commissions: list[CommissionRow] = []
-    amendments: list["AnnexOut"] = Field(default=[], description="Annex 1 versions 2+ (staff).")
+    amendments: list["AnnexOut"] = Field(
+        default=[],
+        description="Annex 1 versions 2+, newest first (the partner sees executed ones only).",
+    )
 
 
 class EngagementOut(BaseModel):
