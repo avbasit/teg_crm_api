@@ -71,6 +71,11 @@ class Partner(UuidPrimaryKeyMixin, TimestampMixin, Base):
     termination_clients: Mapped[str | None] = mapped_column(Text)
     marketing_terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     marketing_terms_accepted_by: Mapped[uuid.UUID | None] = _fk("partner_users.id")
+    referral_code: Mapped[str | None] = mapped_column(CITEXT)
+    bank_details: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    bank_details_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bank_details_by_partner_user_id: Mapped[uuid.UUID | None] = _fk("partner_users.id")
+    bank_details_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
     """keep (clients stay credited) or release (handed back to TEG)."""
 
 
@@ -303,6 +308,7 @@ class PartnerClientRegistration(UuidPrimaryKeyMixin, TimestampMixin, Base):
     registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     declaration_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     registered_by_partner_user_id: Mapped[uuid.UUID | None] = _fk("partner_users.id")
+    via: Mapped[str] = mapped_column(Text, default="partner")
 
 
 class PartnerDocumentRequest(UuidPrimaryKeyMixin, TimestampMixin, Base):

@@ -38,7 +38,7 @@ from app.models.partners import (
     PartnerUser,
 )
 from app.repositories.audit_repository import add_audit_log
-from app.services import agreement_pdf, partner_email, partner_service
+from app.services import agreement_pdf, partner_email, partner_service, referral_service
 from app.services.access import CurrentUser
 from app.services.partner_service import UploadTicket
 
@@ -196,6 +196,7 @@ async def list_partners(
             or_(
                 Partner.legal_name.ilike(like),
                 Partner.code.ilike(like),
+                Partner.referral_code.ilike(like),
                 Partner.contact_email.ilike(like),
             )
         )
@@ -225,6 +226,7 @@ async def list_partners(
         {
             "id": p.id,
             "code": p.code,
+            "referral_code": p.referral_code,
             "legal_name": p.legal_name,
             "partner_type": p.partner_type,
             "status": p.status,
@@ -318,6 +320,7 @@ async def approve(
     agreement.review_note = note
     engagement.status = "approved"
     await partner_service._set_annex_status(session, agreement.id, "approved")  # noqa: SLF001
+    await referral_service.ensure_code(session, partner)
     partner_service.refresh_status(
         partner, await partner_service.engagements_of(session, partner.id)
     )
@@ -493,6 +496,7 @@ async def countersign_complete(
     engagement.status, engagement.activated_at = "active", now
     if partner.approved_at is None:
         partner.approved_at, partner.approved_by_user_id = now, current.user.id
+    await referral_service.ensure_code(session, partner)
     partner_service.refresh_status(
         partner, await partner_service.engagements_of(session, partner.id)
     )

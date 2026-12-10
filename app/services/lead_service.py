@@ -264,6 +264,7 @@ async def to_detail(session: AsyncSession, current: CurrentUser, lead: Lead) -> 
         other_enquiries=others,
         duplicate_of=duplicate_of,
         partner=await _partner_badge(session, lead),
+        referral_code=lead.referral_code,
     )
 
 

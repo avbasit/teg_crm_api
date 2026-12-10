@@ -141,6 +141,9 @@ class LeadDetail(LeadListItem):
     partner: PartnerBadge | None = Field(
         default=None, description="Introduced by this B2B partner (B2B roles only see these)."
     )
+    referral_code: str | None = Field(
+        default=None, description="The partner referral code the client quoted, if any."
+    )
 
 
 class LeadCreate(BaseModel):

@@ -161,6 +161,33 @@ class EngagementOut(BaseModel):
     history: list[AgreementOut] = []
 
 
+class BankDetailsIn(BaseModel):
+    """Bank account for commission payments (IBAN or account number required)."""
+
+    account_name: str = Field(min_length=2, max_length=140)
+    bank_name: str = Field(min_length=2, max_length=140)
+    bank_country: str = Field(min_length=2, max_length=80)
+    currency: str = Field(min_length=3, max_length=3)
+    iban: str | None = Field(default=None, max_length=40)
+    account_number: str | None = Field(default=None, max_length=40)
+    swift: str = Field(min_length=8, max_length=14)
+    branch_address: str | None = Field(default=None, max_length=300)
+
+
+class BankDetailsOut(BaseModel):
+    """Bank details (``masked``: account numbers show only the last four characters)."""
+
+    account_name: str
+    bank_name: str
+    bank_country: str
+    currency: str
+    iban: str | None
+    account_number: str | None
+    swift: str
+    branch_address: str | None
+    masked: bool = False
+
+
 class ApplicationOut(BaseModel):
     """The whole application as the partner sees it."""
 
@@ -186,6 +213,11 @@ class ApplicationOut(BaseModel):
     termination_effective_at: datetime | None = Field(
         default=None, description="When a terminated partnership ends (30 days' notice)."
     )
+    referral_code: str | None = Field(
+        default=None, description="Clients quote it when they contact TEG directly."
+    )
+    bank_details: BankDetailsOut | None = None
+    bank_details_at: datetime | None = None
 
 
 class UploadStart(BaseModel):
@@ -259,6 +291,7 @@ class PartnerRow(BaseModel):
     created_at: datetime
     submitted_at: datetime | None
     approved_at: datetime | None
+    referral_code: str | None = None
     engagements: list[EngagementBrief]
 
 
@@ -745,3 +778,43 @@ class DriveRelayOut(BaseModel):
     done: bool
     file_id: str | None
     received: int
+
+
+class ReferralCodeIn(BaseModel):
+    """A referral code (3-12 letters and digits)."""
+
+    code: str = Field(min_length=3, max_length=20)
+
+
+class ReferralProgramme(BaseModel):
+    """A programme the code can be used for."""
+
+    id: uuid.UUID
+    name: str
+
+
+class ReferralLookupOut(BaseModel):
+    """Who a referral code belongs to."""
+
+    partner_id: uuid.UUID
+    referral_code: str
+    partner_code: str
+    partner_name: str | None
+    programmes: list[ReferralProgramme]
+
+
+class ApplyReferralIn(BaseModel):
+    """Credit a lead to the partner whose code the client quoted."""
+
+    code: str = Field(min_length=3, max_length=20)
+    program_id: uuid.UUID | None = Field(
+        default=None, description="Needed when the lead has no programme yet."
+    )
+
+
+class ApplyReferralOut(BaseModel):
+    """``credited``, or ``claim`` when another partner already holds the client."""
+
+    outcome: Literal["credited", "claim"]
+    partner_name: str | None
+    referral_code: str

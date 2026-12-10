@@ -204,6 +204,8 @@ class Lead(UuidPrimaryKeyMixin, TimestampMixin, Base):
     partner_milestone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     partner_notify: Mapped[bool] = mapped_column(Boolean, default=True)
     """The partner wants emails about this client."""
+    referral_code: Mapped[str | None] = mapped_column(Text)
+    """The referral code the client quoted (kept even when it matched no partner)."""
     duplicate_of_lead_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("leads.id")
     )

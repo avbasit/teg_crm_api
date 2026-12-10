@@ -25,8 +25,11 @@ from app.routers.partner import (
 )
 from app.schemas.partners import (
     ApplicationRow,
+    ApplyReferralIn,
+    ApplyReferralOut,
     B2BSettingsOut,
     B2BSettingsUpdate,
+    BankDetailsIn,
     ClaimOut,
     ClaimResolve,
     ConnectionCheckOut,
@@ -49,6 +52,8 @@ from app.schemas.partners import (
     RateOut,
     RatesOut,
     ReasonIn,
+    ReferralCodeIn,
+    ReferralLookupOut,
     SharedUpdateIn,
     StaffClientPage,
     StaffClientRow,
@@ -60,10 +65,12 @@ from app.schemas.partners import (
 from app.services import (
     annex_service,
     b2b_service,
+    partner_bank_service,
     partner_client_service,
     partner_marketing_service,
     partner_service,
     partner_tracking_service,
+    referral_service,
 )
 
 router = APIRouter(tags=["b2b"])
@@ -225,7 +232,9 @@ async def _profile(
     session: DbSession, current: CurrentUserDep, partner_id: uuid.UUID
 ) -> PartnerProfileOut:
     partner = await b2b_service._partner(session, current, partner_id)  # noqa: SLF001
-    body = await build_application(session, partner, history=True)
+    body = await build_application(
+        session, partner, history=True, full_bank=partner_bank_service.sees_full(current)
+    )
     rates = await b2b_service.rates(session, current.organization_id, partner.id)
     return PartnerProfileOut.model_validate(
         {
@@ -796,6 +805,81 @@ async def staff_drive_relay(
 ) -> DriveRelayOut:
     """Upload fallback for staff (marketing material, countersigned agreements)."""
     return await relay_chunk(request, start, total)
+
+
+# --- Bank details and referral codes ----------------------------------------------------------
+
+
+@router.put(
+    "/b2b/partners/{partner_id}/bank-details",
+    response_model=PartnerProfileOut,
+    responses=ERRORS,
+    summary="Change a partner's bank details (Super Admin)",
+)
+async def set_bank_details(
+    partner_id: uuid.UUID,
+    body: BankDetailsIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> PartnerProfileOut:
+    """Only a Super Admin; the partner is emailed about the change."""
+    await partner_bank_service.staff_set(session, request, current, partner_id, body.model_dump())
+    return await _profile(session, current, partner_id)
+
+
+@router.put(
+    "/b2b/partners/{partner_id}/referral-code",
+    response_model=PartnerProfileOut,
+    responses=ERRORS,
+    summary="Change a partner's referral code (Super Admin)",
+)
+async def set_referral_code(
+    partner_id: uuid.UUID,
+    body: ReferralCodeIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> PartnerProfileOut:
+    """3 to 12 letters and digits, unique."""
+    await referral_service.set_code(session, request, current, partner_id, body.code)
+    return await _profile(session, current, partner_id)
+
+
+@router.get(
+    "/referral-codes/{code}",
+    response_model=ReferralLookupOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("leads.all", "view")],
+    summary="Look up a referral code",
+)
+async def lookup_referral_code(
+    code: str, current: CurrentUserDep, session: DbSession
+) -> ReferralLookupOut:
+    """The active partner holding the code and the programmes it covers."""
+    return ReferralLookupOut.model_validate(await referral_service.lookup(session, current, code))
+
+
+@router.post(
+    "/leads/{lead_id}/referral-code",
+    response_model=ApplyReferralOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission("leads.all", "edit")],
+    summary="Credit a lead to the partner whose referral code the client quoted",
+)
+async def apply_referral_code(
+    lead_id: uuid.UUID,
+    body: ApplyReferralIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> ApplyReferralOut:
+    """The partner gets the client, unless another partner already holds it (then a claim)."""
+    return ApplyReferralOut.model_validate(
+        await referral_service.apply_to_lead(
+            session, request, current, lead_id, body.code, body.program_id
+        )
+    )
 
 
 # Declared last: the specific /countersign-upload and /countersigned routes must match first.

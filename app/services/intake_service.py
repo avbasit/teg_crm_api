@@ -426,7 +426,17 @@ class Ingestor:
         )
         original = await link_contact(self.session, lead, contact, earlier)
 
-        if self.assignment.mode == "user":
+        from app.services import referral_service  # here: it imports this module
+
+        referral = None
+        code = referral_service.code_from_answers(answers)
+        if code:
+            referral = await referral_service.IntakeReferral.decide(
+                self.session, self.org, code, lead
+            )
+        if referral is not None and referral.credits:
+            owner_id, reason = None, "unassigned"  # the partner's client: Partnerships queue
+        elif self.assignment.mode == "user":
             owner_id, reason = self.assignment.user_id, "import"
         elif self.assignment.mode == "unassigned":
             owner_id, reason = None, "unassigned"
@@ -455,6 +465,8 @@ class Ingestor:
         )
         if original is not None:
             self.session.add(duplicate_activity(lead, original, now))
+        if referral is not None:
+            await referral.finish(self.session, lead, now)
         if owner_id:
             self.session.add(
                 Activity(

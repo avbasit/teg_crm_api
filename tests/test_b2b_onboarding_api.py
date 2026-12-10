@@ -486,6 +486,8 @@ async def test_full_onboarding_review_and_countersign(client, fakes, programmes,
     )
     assert done.status_code == 204, done.text
     assert email.sent[-1].subject == "Your TEG partnership is active"
+    issued = (await client.get(f"/api/v1/b2b/partners/{partner_id}")).json()["referral_code"]
+    assert issued == "ACM01"  # issued on approval, from "Acme Advisory LLC"
 
     profile = (await client.get(f"/api/v1/b2b/partners/{partner_id}")).json()
     assert profile["status"] == "active" and profile["approved_at"]

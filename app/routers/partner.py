@@ -24,6 +24,7 @@ from app.schemas.partners import (
     AnnexOut,
     ApplicationOut,
     ApplicationUpdate,
+    BankDetailsIn,
     ClientRegister,
     CommissionRow,
     DocumentOut,
@@ -54,6 +55,7 @@ from app.services import (
     annex_service,
     b2b_service,
     partner_auth_service,
+    partner_bank_service,
     partner_client_service,
     partner_marketing_service,
     partner_service,
@@ -70,7 +72,7 @@ ERRORS = {code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422, 4
 
 
 async def build_application(
-    session: AsyncSession, partner: Partner, *, history: bool = False
+    session: AsyncSession, partner: Partner, *, history: bool = False, full_bank: bool = True
 ) -> dict[str, object]:
     """The application as JSON-ready fields (partner portal and staff profile)."""
     org = await session.get(Organization, partner.organization_id)
@@ -143,6 +145,9 @@ async def build_application(
         "submitted_at": partner.submitted_at,
         "max_file_mb": int(partner_service.b2b_settings(org)["max_file_mb"]),
         "termination_effective_at": partner.termination_effective_at,
+        "referral_code": partner.referral_code,
+        "bank_details": partner_bank_service.out(partner, full=full_bank),
+        "bank_details_at": partner.bank_details_at,
     }
 
 
@@ -670,3 +675,17 @@ async def partner_drive_relay(
 ) -> DriveRelayOut:
     """Upload fallback for partners (see :func:`relay_chunk`)."""
     return await relay_chunk(request, start, total)
+
+
+# --- Bank details --------------------------------------------------------------------------------
+
+
+@router.put(
+    "/bank-details", response_model=ApplicationOut, responses=ERRORS, summary="Add bank details"
+)
+async def add_bank_details(
+    body: BankDetailsIn, request: Request, partner: PartnerDep, session: DbSession
+) -> ApplicationOut:
+    """Once, after activation; afterwards only TEG (a Super Admin) can change them."""
+    await partner_bank_service.partner_set(session, request, partner, body.model_dump())
+    return ApplicationOut.model_validate(await build_application(session, partner.partner))
