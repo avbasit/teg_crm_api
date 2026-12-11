@@ -86,6 +86,7 @@ class DriveApi(Protocol):
     async def download(self, file_id: str) -> bytes: ...  # noqa: D102
     async def download_range(self, file_id: str, start: int, end: int) -> bytes: ...  # noqa: D102
     async def list_in_folders(self, folder_ids: list[str]) -> list[DriveFile]: ...  # noqa: D102
+    async def list_children(self, folder_ids: list[str]) -> list[DriveFile]: ...  # noqa: D102
     async def delete(self, file_id: str) -> None: ...  # noqa: D102
     async def upload_chunk(  # noqa: D102
         self, upload_url: str, data: bytes, start: int, total: int
@@ -320,13 +321,21 @@ class GoogleDrive:
             files += await self._list(folder_ids[start : start + 40])
         return files
 
-    async def _list(self, folder_ids: list[str]) -> list[DriveFile]:
+    async def list_children(self, folder_ids: list[str]) -> list[DriveFile]:
+        """Files *and* subfolders (not in the bin) directly inside any of these folders."""
+        items: list[DriveFile] = []
+        for start in range(0, len(folder_ids), 40):
+            items += await self._list(folder_ids[start : start + 40], folders=True)
+        return items
+
+    async def _list(self, folder_ids: list[str], *, folders: bool = False) -> list[DriveFile]:
         parents = " or ".join(f"'{folder_id}' in parents" for folder_id in folder_ids)
+        kinds = "" if folders else f" and mimeType != '{FOLDER_MIME}'"
         files: list[DriveFile] = []
         page: str | None = None
         while True:
             params = {
-                "q": f"({parents}) and trashed = false and mimeType != '{FOLDER_MIME}'",
+                "q": f"({parents}) and trashed = false{kinds}",
                 "fields": f"nextPageToken,files({FILE_FIELDS})",
                 "includeItemsFromAllDrives": "true",
                 "corpora": "allDrives",
@@ -452,6 +461,16 @@ class FakeDrive:
         """Files directly inside any of these folders."""
         wanted = set(folder_ids)
         return [f for f, _ in self.files.values() if wanted & set(f.parents)]
+
+    async def list_children(self, folder_ids: list[str]) -> list[DriveFile]:
+        """Files and subfolders directly inside any of these folders."""
+        wanted = set(folder_ids)
+        folders = [
+            DriveFile(folder_id, name, FOLDER_MIME, 0, [parent])
+            for folder_id, (name, parent) in self.folders.items()
+            if parent in wanted
+        ]
+        return folders + await self.list_in_folders(folder_ids)
 
     def drop(self, name: str, mime_type: str, data: bytes, parent_id: str) -> DriveFile:
         """Put a file in a folder directly, as someone using Drive would (tests)."""

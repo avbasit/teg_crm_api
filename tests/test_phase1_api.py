@@ -49,7 +49,7 @@ async def test_agent_sees_only_their_work_and_account_menus(client, make_user):
     agent = await make_user("agent")
     body = await sign_in(client, agent)
     assert [m["key"] for m in body["menus"]] == [
-        "dashboard", "leads", "tasks", "business_formation", "account"
+        "dashboard", "leads", "tasks", "business_formation", "marketing_material", "account"
     ]  # fmt: skip
     assert (await client.get("/api/v1/users")).status_code == 403
 
@@ -366,6 +366,7 @@ COMMON = {
     "dashboard": ["dashboard.pipeline", "dashboard.productivity"],
     "tasks": [],
     "business_formation": [],  # same rights as All Leads (Business Formation, 6 Dec 2026)
+    "marketing_material": [],  # staff marketing material, every role (11 Dec 2026)
     "account": [],
 }
 ADMIN_SETTINGS = [

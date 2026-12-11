@@ -36,6 +36,7 @@ from app.models.leads import (
     LeadLabel,
     Task,
 )
+from app.models.library import LibraryItem
 from app.models.logs import AuditLog, AuthEvent
 from app.models.organization import Organization
 from app.models.partners import (
@@ -99,6 +100,7 @@ __all__ = [
     "ImportRow",
     "Label",
     "Lead",
+    "LibraryItem",
     "LeadAssignment",
     "LeadLabel",
     "LeadStatus",
