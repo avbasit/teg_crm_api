@@ -58,6 +58,7 @@ from app.models.partners import (
     PartnerToken,
     PartnerUser,
 )
+from app.models.staff_commission import StaffCommissionRate
 
 __all__ = [
     "AgreementAnnex",
@@ -109,6 +110,7 @@ __all__ = [
     "Program",
     "Role",
     "RoleMenuPermission",
+    "StaffCommissionRate",
     "Task",
     "Team",
     "TeamMember",
