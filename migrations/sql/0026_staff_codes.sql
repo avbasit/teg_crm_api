@@ -2,9 +2,9 @@
 -- TEG CRM - staff codes and staff locations (revision 0026), 13 Dec 2026.
 -- Every staff member gets a unique code when they are added: S + the letter of their
 -- location + a number from one series shared by all locations, starting at 1001
--- (e.g. SL1001). The code never changes, even if the person moves location, and is never
--- reused. SL1001 goes to the Super Admin (Abdul Basit); existing staff follow in the
--- order they joined. Locations are edited in Settings > Customizations.
+-- (e.g. SD1001 for Head Office, Dubai). The code never changes, even if the person moves
+-- location, and is never reused. SD1001 goes to the Super Admin (Abdul Basit); existing
+-- staff follow in the order they joined. Locations are edited in Settings > Customizations.
 -- =============================================================================
 
 CREATE TABLE staff_locations (
@@ -24,9 +24,9 @@ COMMENT ON TABLE staff_locations IS 'Where staff work. The letter goes into new 
 CREATE TRIGGER trg_staff_locations_updated_at BEFORE UPDATE ON staff_locations
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- Every organisation starts with one location (rename it in Customizations).
+-- Every organisation starts with Head Office (Dubai, letter D).
 INSERT INTO staff_locations (organization_id, name, letter, sort_order)
-SELECT o.id, 'Head office', 'L', 1 FROM organizations o;
+SELECT o.id, 'Head Office', 'D', 1 FROM organizations o;
 
 CREATE SEQUENCE staff_code_seq START WITH 1001;
 
@@ -50,7 +50,7 @@ WITH ordered AS (
   JOIN roles r ON r.id = u.role_id
 )
 UPDATE users u
-SET staff_code = 'SL' || (1000 + o.n)
+SET staff_code = 'SD' || (1000 + o.n)
 FROM ordered o
 WHERE o.id = u.id;
 

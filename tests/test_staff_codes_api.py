@@ -46,46 +46,48 @@ async def test_codes_are_given_on_creation_and_never_change(client, make_user, d
     assert number(me["user"]["staff_code"]) >= 1001
 
     [head] = (await client.get("/api/v1/settings/staff-locations")).json()
-    assert head["letter"] == "L" and head["is_active"]
+    assert head["name"] == "Head Office" and head["letter"] == "D" and head["is_active"]
 
     # No location chosen: the first active location's letter.
     first = await add_user(client)
-    assert first["staff_code"].startswith("SL") and first["staff_location"]["id"] == head["id"]
+    assert first["staff_code"].startswith("SD") and first["staff_location"]["id"] == head["id"]
 
     # A second location: its letter, and the number series is shared.
-    dubai = await client.post(
-        "/api/v1/settings/staff-locations", json={"name": "Dubai", "letter": "d"}
+    lahore = await client.post(
+        "/api/v1/settings/staff-locations", json={"name": "Lahore", "letter": "l"}
     )
-    assert dubai.status_code == 201, dubai.text
-    dubai = dubai.json()
-    assert dubai["letter"] == "D"
-    second = await add_user(client, dubai["id"])
-    assert second["staff_code"].startswith("SD")
+    assert lahore.status_code == 201, lahore.text
+    lahore = lahore.json()
+    assert lahore["letter"] == "L"
+    second = await add_user(client, lahore["id"])
+    assert second["staff_code"].startswith("SL")
     assert number(second["staff_code"]) == number(first["staff_code"]) + 1
 
     taken = await client.post(
-        "/api/v1/settings/staff-locations", json={"name": "Doha", "letter": "D"}
+        "/api/v1/settings/staff-locations", json={"name": "Lisbon", "letter": "L"}
     )
     assert taken.status_code == 409
 
     # Moving location, or changing a location's letter, keeps existing codes.
     moved = await client.patch(
-        f"/api/v1/users/{first['id']}", json={"staff_location_id": dubai["id"]}
+        f"/api/v1/users/{first['id']}", json={"staff_location_id": lahore["id"]}
     )
     assert moved.status_code == 200, moved.text
     assert moved.json()["staff_code"] == first["staff_code"]
-    assert moved.json()["staff_location"]["name"] == "Dubai"
+    assert moved.json()["staff_location"]["name"] == "Lahore"
     relettered = await client.patch(
-        f"/api/v1/settings/staff-locations/{dubai['id']}", json={"letter": "U"}
+        f"/api/v1/settings/staff-locations/{lahore['id']}", json={"letter": "U"}
     )
     assert relettered.status_code == 200 and relettered.json()["letter"] == "U"
     again = (await client.get(f"/api/v1/users/{second['id']}")).json()
     assert again["staff_code"] == second["staff_code"]
-    third = await add_user(client, dubai["id"])
+    third = await add_user(client, lahore["id"])
     assert third["staff_code"].startswith("SU")
 
     # A switched-off location can't be chosen; staff counts are shown.
-    await client.patch(f"/api/v1/settings/staff-locations/{dubai['id']}", json={"is_active": False})
+    await client.patch(
+        f"/api/v1/settings/staff-locations/{lahore['id']}", json={"is_active": False}
+    )
     roles = (await client.get("/api/v1/roles")).json()
     off = await client.post(
         "/api/v1/users",
@@ -94,14 +96,14 @@ async def test_codes_are_given_on_creation_and_never_change(client, make_user, d
             "full_name": "Nope",
             "role_id": next(r["id"] for r in roles if r["key"] == "agent"),
             "temporary_password": "Temporary-Pass-1",
-            "staff_location_id": dubai["id"],
+            "staff_location_id": lahore["id"],
         },
     )
     assert off.status_code == 422 and off.json()["code"] == "location_inactive"
     listed = {
         loc["name"]: loc for loc in (await client.get("/api/v1/settings/staff-locations")).json()
     }
-    assert listed["Dubai"]["staff_count"] == 3
+    assert listed["Lahore"]["staff_count"] == 3
 
     # Find staff by code.
     found = (await client.get("/api/v1/users", params={"search": second["staff_code"]})).json()
