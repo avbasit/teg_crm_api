@@ -34,6 +34,7 @@ async def list_users(
                 User.full_name.ilike(pattern),
                 User.username.ilike(pattern),
                 User.email.ilike(pattern),
+                User.staff_code.ilike(pattern),
             )
         )
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0

@@ -190,6 +190,32 @@ class MarketUpdate(BaseModel):
     is_active: bool | None = None
 
 
+class StaffLocationOut(ApiModel):
+    """Where staff work; its letter goes into new staff codes."""
+
+    id: uuid.UUID
+    name: str
+    letter: str
+    is_active: bool
+    sort_order: int
+    staff_count: int = 0
+
+
+class StaffLocationCreate(BaseModel):
+    """`POST /settings/staff-locations`."""
+
+    name: str = Field(min_length=1, max_length=60)
+    letter: str = Field(pattern=r"^[A-Za-z]$", description="One letter, used in staff codes.")
+
+
+class StaffLocationUpdate(BaseModel):
+    """`PATCH /settings/staff-locations/{id}`: a new letter applies to new codes only."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    letter: str | None = Field(default=None, pattern=r"^[A-Za-z]$")
+    is_active: bool | None = None
+
+
 DuplicateRouting = Literal["previous_owner", "round_robin"]
 
 

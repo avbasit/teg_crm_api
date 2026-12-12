@@ -1,8 +1,8 @@
-"""Admin-editable lookups: lead statuses, labels, markets, programmes."""
+"""Admin-editable lookups: lead statuses, labels, markets, programmes, staff locations."""
 
 import uuid
 
-from sqlalchemy import Boolean, ForeignKey, SmallInteger, Text
+from sqlalchemy import Boolean, ForeignKey, SmallInteger, String, Text
 from sqlalchemy.dialects.postgresql import CITEXT, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -81,3 +81,17 @@ class Program(UuidPrimaryKeyMixin, TimestampMixin, Base):
     is_business_formation: Mapped[bool] = mapped_column(Boolean, default=False)
     offered_to_partners: Mapped[bool] = mapped_column(Boolean, default=True)
     """Shown to B2B partners and on the Commission Rates page."""
+
+
+class StaffLocation(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """Where staff work; its letter goes into new staff codes (S + letter + number)."""
+
+    __tablename__ = "staff_locations"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id")
+    )
+    name: Mapped[str] = mapped_column(CITEXT)
+    letter: Mapped[str] = mapped_column(String(1))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(SmallInteger, default=0)

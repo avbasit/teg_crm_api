@@ -10,7 +10,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import conflict, forbidden, invalid, not_found
-from app.models.configuration import Label, LeadStatus, Market, Program
+from app.models.configuration import Label, LeadStatus, Market, Program, StaffLocation
+from app.models.identity import User
 from app.models.organization import Organization
 from app.repositories.audit_repository import add_audit_log, diff
 from app.schemas.settings import (
@@ -26,6 +27,8 @@ from app.schemas.settings import (
     OrganizationUpdate,
     ProgramCreate,
     ProgramUpdate,
+    StaffLocationCreate,
+    StaffLocationUpdate,
 )
 from app.services.access import CurrentUser
 from app.services.intake_service import read_duplicate_rules, write_duplicate_rules
@@ -419,6 +422,93 @@ async def update_market(
     )
     await session.refresh(market)
     return market
+
+
+# --- Staff locations -------------------------------------------------------------
+
+_LOCATION_FIELDS = ["name", "letter", "is_active"]
+_LOCATION_TAKEN = "A location with that name or letter already exists."
+
+
+async def list_staff_locations(
+    session: AsyncSession, current: CurrentUser
+) -> list[tuple[StaffLocation, int]]:
+    """Staff locations in display order, each with how many staff (not archived) are there."""
+    counts = (
+        select(User.staff_location_id, func.count().label("n"))
+        .where(User.organization_id == current.organization_id, User.status != "archived")
+        .group_by(User.staff_location_id)
+        .subquery()
+    )
+    rows = await session.execute(
+        select(StaffLocation, func.coalesce(counts.c.n, 0))
+        .outerjoin(counts, counts.c.staff_location_id == StaffLocation.id)
+        .where(StaffLocation.organization_id == current.organization_id)
+        .order_by(StaffLocation.sort_order, StaffLocation.name)
+    )
+    return [(location, int(n)) for location, n in rows.all()]
+
+
+async def create_staff_location(
+    session: AsyncSession, request: Request, current: CurrentUser, data: StaffLocationCreate
+) -> StaffLocation:
+    """Add a location at the end of the list."""
+    last = await session.scalar(
+        select(func.max(StaffLocation.sort_order)).where(
+            StaffLocation.organization_id == current.organization_id
+        )
+    )
+    location = StaffLocation(
+        organization_id=current.organization_id,
+        name=data.name.strip(),
+        letter=data.letter.upper(),
+        sort_order=(last or 0) + 1,
+    )
+    session.add(location)
+    await _flush(session, _LOCATION_TAKEN)
+    await _save(
+        session,
+        request,
+        current,
+        entity_type="staff_location",
+        entity_id=location.id,
+        action="create",
+        changes=diff({}, _fields(location, _LOCATION_FIELDS)),
+        duplicate_message=_LOCATION_TAKEN,
+    )
+    return location
+
+
+async def update_staff_location(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    location_id: uuid.UUID,
+    data: StaffLocationUpdate,
+) -> StaffLocation:
+    """Rename, change the letter (new codes only) or (de)activate a location."""
+    location = await session.get(StaffLocation, location_id)
+    if location is None or location.organization_id != current.organization_id:
+        raise not_found("Location")
+    before = _fields(location, _LOCATION_FIELDS)
+    for field, value in data.model_dump(exclude_unset=True).items():
+        if value is None:
+            raise invalid("required", f"{field} can't be empty.")
+        if field == "letter":
+            value = value.upper()
+        setattr(location, field, value.strip() if isinstance(value, str) else value)
+    await _save(
+        session,
+        request,
+        current,
+        entity_type="staff_location",
+        entity_id=location.id,
+        action="update",
+        changes=diff(before, _fields(location, _LOCATION_FIELDS)),
+        duplicate_message=_LOCATION_TAKEN,
+    )
+    await session.refresh(location)
+    return location
 
 
 # --- Duplicate rules ----------------------------------------------------------------

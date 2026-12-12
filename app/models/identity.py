@@ -4,11 +4,12 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, SmallInteger, Text
+from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, SmallInteger, Text
 from sqlalchemy.dialects.postgresql import CITEXT, INET, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UuidPrimaryKeyMixin
+from app.models.configuration import StaffLocation
 from app.models.enums import DataScopeType, TeamMemberRoleType, UserStatusType
 
 
@@ -99,9 +100,15 @@ class User(UuidPrimaryKeyMixin, TimestampMixin, Base):
     second_role_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("roles.id")
     )
+    staff_location_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("staff_locations.id")
+    )
+    staff_code: Mapped[str] = mapped_column(Text, server_default=FetchedValue())
+    """S + location letter + number, given by a database trigger on insert; never changes."""
 
     role: Mapped[Role] = relationship(lazy="joined", foreign_keys=[role_id])
     second_role: Mapped[Role | None] = relationship(lazy="joined", foreign_keys=[second_role_id])
+    staff_location: Mapped[StaffLocation | None] = relationship(lazy="joined")
 
     @property
     def roles(self) -> list[Role]:

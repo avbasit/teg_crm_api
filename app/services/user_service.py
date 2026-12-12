@@ -5,11 +5,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Request
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import conflict, forbidden, invalid, not_found
 from app.core.security import hash_password, password_problems
+from app.models.configuration import StaffLocation
 from app.models.identity import Role, User
 from app.repositories import identity_repository
 from app.repositories.audit_repository import add_audit_log, diff
@@ -25,6 +27,7 @@ _AUDITED = (
     "second_role_id",
     "reports_to_user_id",
     "is_assignable",
+    "staff_location_id",
     "status",
 )
 
@@ -35,6 +38,28 @@ def _now() -> datetime:
 
 def _snapshot(user: User) -> dict[str, Any]:
     return {field: getattr(user, field) for field in _AUDITED}
+
+
+async def _staff_location(
+    session: AsyncSession, current: CurrentUser, location_id: uuid.UUID | None
+) -> StaffLocation | None:
+    """The chosen location (active, this organisation), else the first active location."""
+    if location_id is None:
+        return await session.scalar(
+            select(StaffLocation)
+            .where(
+                StaffLocation.organization_id == current.organization_id,
+                StaffLocation.is_active.is_(True),
+            )
+            .order_by(StaffLocation.sort_order, StaffLocation.name)
+            .limit(1)
+        )
+    location = await session.get(StaffLocation, location_id)
+    if location is None or location.organization_id != current.organization_id:
+        raise not_found("Location")
+    if not location.is_active:
+        raise invalid("location_inactive", "That location is switched off.")
+    return location
 
 
 async def get_visible_user(session: AsyncSession, current: CurrentUser, user_id: uuid.UUID) -> User:
@@ -141,6 +166,7 @@ async def create_user(
     roles = [role, second] if second else [role]
     await _check_manager(session, current, data.reports_to_user_id, roles, None)
     _check_password(data.temporary_password, data.username)
+    location = await _staff_location(session, current, data.staff_location_id)
 
     user = User(
         organization_id=current.organization_id,
@@ -155,6 +181,7 @@ async def create_user(
         must_change_password=True,
         status="invited",
         is_assignable=data.is_assignable,
+        staff_location_id=location.id if location else None,
     )
     session.add(user)
     await _commit(session, flush_only=True)  # get the id; duplicates surface here as 409
@@ -215,6 +242,12 @@ async def update_user(
         manager_id = changes.get("reports_to_user_id", user.reports_to_user_id)
         roles = [role, second] if second else [role]
         await _check_manager(session, current, manager_id, roles, user.id)
+
+    wanted_location = changes.get("staff_location_id")
+    if wanted_location is not None and wanted_location != user.staff_location_id:
+        location = await _staff_location(session, current, wanted_location)
+        user.staff_location_id = wanted_location
+        user.staff_location = location  # the staff code stays as it is
 
     for field in ("full_name", "email", "phone", "reports_to_user_id", "is_assignable"):
         if field in changes:

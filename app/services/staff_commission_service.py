@@ -195,7 +195,7 @@ async def overview(
                 amount = commission_for(rate, lead.deal_value, currency)
                 if amount is None:
                     issue = "no_deal_value"
-        ref = StaffRef(id=owner.id, full_name=owner.full_name)
+        ref = StaffRef(id=owner.id, full_name=owner.full_name, staff_code=owner.staff_code)
         deals.append(
             CommissionDeal(
                 lead_id=lead.id,
@@ -226,7 +226,7 @@ async def overview(
         timezone=tz,
         default_currency=default_currency,
         programmes=[ProgrammeRef(id=p.id, name=p.name) for p in programmes],
-        staff=[StaffRef(id=u.id, full_name=u.full_name) for u in staff],
+        staff=[StaffRef(id=u.id, full_name=u.full_name, staff_code=u.staff_code) for u in staff],
         rates=shown_rates,
         totals=sorted(
             (

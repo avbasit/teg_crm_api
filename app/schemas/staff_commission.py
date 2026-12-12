@@ -15,6 +15,7 @@ class StaffRef(BaseModel):
 
     id: uuid.UUID
     full_name: str
+    staff_code: str | None = None
 
 
 class ProgrammeRef(BaseModel):

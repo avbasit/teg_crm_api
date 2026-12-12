@@ -31,6 +31,9 @@ from app.schemas.settings import (
     ProgramOut,
     ProgramUpdate,
     ReorderRequest,
+    StaffLocationCreate,
+    StaffLocationOut,
+    StaffLocationUpdate,
 )
 from app.services import settings_service
 
@@ -250,6 +253,55 @@ async def update_market(
     """Rename or (de)activate a market."""
     market = await settings_service.update_market(session, request, current, market_id, body)
     return MarketOut.model_validate(market)
+
+
+# Staff locations ------------------------------------------------------------------------
+
+
+@router.get("/staff-locations", response_model=list[StaffLocationOut])
+async def list_staff_locations(
+    current: CurrentUserDep, session: DbSession
+) -> list[StaffLocationOut]:
+    """Where staff work (the letter goes into new staff codes)."""
+    return [
+        StaffLocationOut.model_validate(location).model_copy(update={"staff_count": n})
+        for location, n in await settings_service.list_staff_locations(session, current)
+    ]
+
+
+@router.post(
+    "/staff-locations",
+    response_model=StaffLocationOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=ERRORS,
+    dependencies=[RequirePermission(CUSTOMIZE, "create")],
+)
+async def create_staff_location(
+    body: StaffLocationCreate, request: Request, current: CurrentUserDep, session: DbSession
+) -> StaffLocationOut:
+    """Add a staff location."""
+    return StaffLocationOut.model_validate(
+        await settings_service.create_staff_location(session, request, current, body)
+    )
+
+
+@router.patch(
+    "/staff-locations/{location_id}",
+    response_model=StaffLocationOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission(CUSTOMIZE, "edit")],
+)
+async def update_staff_location(
+    location_id: uuid.UUID,
+    body: StaffLocationUpdate,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> StaffLocationOut:
+    """Rename, change the letter (new codes only) or (de)activate a location."""
+    return StaffLocationOut.model_validate(
+        await settings_service.update_staff_location(session, request, current, location_id, body)
+    )
 
 
 # Duplicate rules ------------------------------------------------------------------------

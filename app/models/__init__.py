@@ -15,7 +15,7 @@ from app.models.ads import (
 )
 from app.models.base import Base
 from app.models.business import BusinessEntity, ComplianceEvent, ComplianceReminder
-from app.models.configuration import Label, LeadStatus, Market, Program
+from app.models.configuration import Label, LeadStatus, Market, Program, StaffLocation
 from app.models.identity import (
     AppMenu,
     Role,
@@ -111,6 +111,7 @@ __all__ = [
     "Role",
     "RoleMenuPermission",
     "StaffCommissionRate",
+    "StaffLocation",
     "Task",
     "Team",
     "TeamMember",

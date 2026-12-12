@@ -43,6 +43,7 @@ class MeUser(ApiModel):
     """The signed-in user's own details."""
 
     id: uuid.UUID
+    staff_code: str
     username: str
     full_name: str
     email: str | None
