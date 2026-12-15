@@ -712,7 +712,7 @@ for _model in (AgreementOut, EngagementOut, ApplicationOut, PartnerProfileOut):
 
 # --- Marketing material ------------------------------------------------------------------------
 
-MarketingKind = Literal["flyer", "process_flow"]
+MarketingKind = Literal["flyer", "process_flow", "document_checklist"]
 
 
 class MarketingMaterialOut(BaseModel):

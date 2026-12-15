@@ -1,10 +1,13 @@
-"""Marketing material for partners: flyers and process flow documents per programme.
+"""Marketing material for partners: flyers, process flows and document checklists.
 
-The files live on the B2B Shared Drive under
-``Marketing Material/<programme>/Flyers`` and ``.../Process flow``. Staff upload them in
-the CRM, or drop PDFs into those folders: :func:`sync` picks up new, changed, renamed,
-moved and deleted files (run by the scheduled job, when the staff page opens, and on
-"Check Drive now"). Drive is the source of truth; the table mirrors it.
+The files live on the B2B Shared Drive under ``Marketing Material/<programme>/Flyers``,
+``.../Process flow`` and ``.../Document checklist``. Staff upload them in the CRM, or drop
+PDFs into those folders: :func:`sync` picks up new, changed, renamed, moved and deleted
+files (run by the scheduled job, when the staff page opens, and on "Check Drive now").
+Drive is the source of truth; the table mirrors it.
+
+Every programme offered to partners gets its folders as soon as it is added or offered
+(:func:`programme_saved`), and its Drive folder follows the programme's name.
 
 Partners see the material of the programmes in their *active* agreements, once they
 have accepted the usage terms. Downloads go through the API in parts of at most 3 MB,
@@ -43,9 +46,17 @@ from app.services.partner_auth_service import PartnerContext
 
 log = logging.getLogger(__name__)
 
-KINDS = ("flyer", "process_flow")
-KIND_FOLDER = {"flyer": "Flyers", "process_flow": "Process flow"}
-KIND_LABEL = {"flyer": "Flyer", "process_flow": "Process flow"}
+KINDS = ("flyer", "process_flow", "document_checklist")
+KIND_FOLDER = {
+    "flyer": "Flyers",
+    "process_flow": "Process flow",
+    "document_checklist": "Document checklist",
+}
+KIND_LABEL = {
+    "flyer": "Flyer",
+    "process_flow": "Process flow",
+    "document_checklist": "Document checklist",
+}
 ROOT_FOLDER = "Marketing Material"
 PDF = "application/pdf"
 PART_BYTES = 3 * 1024 * 1024  # under Vercel's ~4.5 MB response cap
@@ -53,7 +64,7 @@ SYNC_EVERY = timedelta(minutes=5)
 TERMS = (
     "Use this material only to promote TEG programmes to prospective clients.",
     "You may add your own name, logo and contact details to the flyers. Keep the process "
-    "flow documents exactly as TEG issued them.",
+    "flow documents and document checklists exactly as TEG issued them.",
     "Don't change prices, fees, timelines, eligibility requirements or any legal or "
     "government information.",
     "Don't present yourself as TEG or as a government body, and don't promise outcomes.",
@@ -116,10 +127,11 @@ async def programmes(session: AsyncSession, organization_id: uuid.UUID) -> list[
 async def ensure_folders(
     session: AsyncSession, org: Organization, progs: list[Program]
 ) -> dict[str, Any]:
-    """Create ``Marketing Material/<programme>/Flyers|Process flow`` for each programme, once.
+    """Create ``Marketing Material/<programme>/<kind folder>`` for each programme, once.
 
     Folders are created in parallel and saved after each stage, so a first run that is
-    cut short simply continues next time.
+    cut short simply continues next time. A programme folder whose name no longer
+    matches the programme (renamed in the CRM) is renamed in Drive.
     """
     drive = get_drive()
     config = _config(org)
@@ -140,7 +152,7 @@ async def ensure_folders(
     missing = [p for p in progs if str(p.id) not in folders]
     created = await asyncio.gather(*(make(p.name, config["root"]) for p in missing))
     for program, folder_id in zip(missing, created, strict=True):
-        folders[str(program.id)] = {"folder": folder_id}
+        folders[str(program.id)] = {"folder": folder_id, "name": program.name}
     if missing:
         config["programs"] = folders
         _save_config(org, config)
@@ -161,7 +173,43 @@ async def ensure_folders(
         config["programs"] = folders
         _save_config(org, config)
         await session.commit()
+
+    renamed = [p for p in progs if folders[str(p.id)].get("name") != p.name]
+
+    async def rename(program: Program) -> None:
+        async with limit:
+            await drive.rename(folders[str(program.id)]["folder"], program.name)
+
+    await asyncio.gather(*(rename(p) for p in renamed))
+    for program in renamed:
+        folders[str(program.id)]["name"] = program.name
+    if renamed:
+        config["programs"] = folders
+        _save_config(org, config)
+        await session.commit()
     return config
+
+
+def _offered(program: Program) -> bool:
+    return program.is_active and program.offered_to_partners and not program.is_business_formation
+
+
+async def programme_saved(session: AsyncSession, program: Program) -> None:
+    """After a programme is added or changed: create or rename its folders straight away.
+
+    Runs for programmes offered to partners, and for any that already have folders (so a
+    rename reaches Drive). The programme is already saved; if Drive doesn't answer, the
+    next sync (every 15 minutes, or when the page opens) catches up.
+    """
+    org = await session.get(Organization, program.organization_id)
+    if org is None:
+        return
+    if not (_offered(program) or str(program.id) in (_config(org).get("programs") or {})):
+        return
+    try:
+        await ensure_folders(session, org, [program])
+    except DriveError as exc:
+        log.warning("Marketing folders for programme %s not ready yet: %s", program.id, exc)
 
 
 # --- Picking up files from Drive -----------------------------------------------------------------
@@ -395,7 +443,7 @@ async def _active(session: AsyncSession, organization_id: uuid.UUID) -> list[Mar
 async def staff_overview(
     session: AsyncSession, current: CurrentUser, *, force: bool = False
 ) -> dict[str, Any]:
-    """The staff page: every programme with its flyers and process flow documents."""
+    """The staff page: every programme with its flyers, process flows and checklists."""
     org = await session.get(Organization, current.organization_id)
     assert org is not None
     problem = None
@@ -454,12 +502,12 @@ async def start_upload(
     mime_type: str,
     size_bytes: int,
 ) -> partner_service.UploadTicket:
-    """Open a Drive upload into the programme's Flyers or Process flow folder."""
+    """Open a Drive upload into the programme's folder for that kind of material."""
     org = await session.get(Organization, current.organization_id)
     assert org is not None
     limit_mb = int(partner_service.b2b_settings(org)["max_file_mb"])
     if kind not in KINDS:
-        raise invalid("invalid_kind", "Choose Flyer or Process flow.")
+        raise invalid("invalid_kind", "Choose Flyer, Process flow or Document checklist.")
     if mime_type != PDF:
         raise invalid("file_type", "Upload a PDF file.")
     if size_bytes <= 0 or size_bytes > limit_mb * 1024 * 1024:

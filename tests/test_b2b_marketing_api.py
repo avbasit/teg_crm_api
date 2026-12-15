@@ -1,5 +1,7 @@
 """Marketing material for partners: upload, Drive pick-up, terms, downloads in parts, emails."""
 
+import uuid
+
 import pytest
 from test_b2b_tracking_api import as_partner, as_staff, fakes, world  # noqa: F401 - fixtures
 
@@ -209,3 +211,50 @@ async def test_upload_through_the_relay_when_google_is_blocked(client, world, ma
         },
     )
     assert evil.status_code == 422 and evil.json()["code"] == "invalid_upload_url"
+
+
+async def test_document_checklist_upload(client, world, make_user, fakes):  # noqa: F811
+    drive, email = fakes
+    partner = await world["make_partner"]()
+    await as_staff(client, await make_user("partnerships_manager"))
+    await upload(client, world["programmes"][0], "document_checklist", PDF, "Checklist.pdf", drive)
+
+    page = (await client.get("/api/v1/b2b/marketing")).json()
+    mine = next(p for p in page["programmes"] if p["id"] == world["programmes"][0])
+    assert [(m["title"], m["kind"]) for m in mine["materials"]] == [
+        ("Checklist", "document_checklist")
+    ]
+    stored = next(f for f, _ in drive.files.values() if f.name == "Checklist.pdf")
+    assert stored.parents == [folder(drive, mine["name"], "Document checklist")]
+    told = next(m for m in email.sent if m.to == partner["email"])
+    assert "Checklist (document checklist)" in told.text
+
+
+async def test_new_programme_gets_folders_and_renames_follow(client, make_user, fakes):  # noqa: F811
+    drive, _ = fakes
+    await as_staff(client, await make_user("administrator"))
+    code = f"MKT_{uuid.uuid4().hex[:6].upper()}"
+    made = await client.post(
+        "/api/v1/settings/programs", json={"code": code, "name": f"Prog {code}"}
+    )
+    assert made.status_code == 201, made.text
+    programme = made.json()
+    # Folders exist straight away, before any sync or page visit.
+    for kind_folder in ("Flyers", "Process flow", "Document checklist"):
+        assert folder(drive, f"Prog {code}", kind_folder)
+    page = (await client.get("/api/v1/b2b/marketing")).json()
+    assert any(p["id"] == programme["id"] for p in page["programmes"])
+
+    renamed = await client.patch(
+        f"/api/v1/settings/programs/{programme['id']}", json={"name": f"Renamed {code}"}
+    )
+    assert renamed.status_code == 200, renamed.text
+    names = {name for name, _ in drive.folders.values()}
+    assert f"Renamed {code}" in names and f"Prog {code}" not in names
+
+    hidden = f"HID_{uuid.uuid4().hex[:6].upper()}"
+    await client.post(
+        "/api/v1/settings/programs",
+        json={"code": hidden, "name": f"Internal {hidden}", "offered_to_partners": False},
+    )
+    assert f"Internal {hidden}" not in {name for name, _ in drive.folders.values()}

@@ -88,6 +88,7 @@ class DriveApi(Protocol):
     async def list_in_folders(self, folder_ids: list[str]) -> list[DriveFile]: ...  # noqa: D102
     async def list_children(self, folder_ids: list[str]) -> list[DriveFile]: ...  # noqa: D102
     async def delete(self, file_id: str) -> None: ...  # noqa: D102
+    async def rename(self, file_id: str, name: str) -> None: ...  # noqa: D102
     async def upload_chunk(  # noqa: D102
         self, upload_url: str, data: bytes, start: int, total: int
     ) -> ChunkResult: ...
@@ -383,6 +384,12 @@ class GoogleDrive:
             "PATCH", f"{API}/files/{file_id}", params={"fields": "id"}, json={"trashed": True}
         )
 
+    async def rename(self, file_id: str, name: str) -> None:
+        """Give a file or folder a new name."""
+        await self._request(
+            "PATCH", f"{API}/files/{file_id}", params={"fields": "id"}, json={"name": name}
+        )
+
 
 async def _google_chunk(upload_url: str, data: bytes, start: int, total: int) -> ChunkResult:
     """Send part of a file to a resumable session from the server.
@@ -518,6 +525,16 @@ class FakeDrive:
         """Forget a file or folder."""
         self.files.pop(file_id, None)
         self.folders.pop(file_id, None)
+
+    async def rename(self, file_id: str, name: str) -> None:
+        """Rename a folder or file."""
+        if file_id in self.folders:
+            self.folders[file_id] = (name, self.folders[file_id][1])
+        elif file_id in self.files:
+            file, data = self.files[file_id]
+            file.name = name
+        else:
+            raise DriveError("File not found.")
 
 
 _client: DriveApi | None = None

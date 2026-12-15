@@ -30,6 +30,7 @@ from app.schemas.settings import (
     StaffLocationCreate,
     StaffLocationUpdate,
 )
+from app.services import partner_marketing_service
 from app.services.access import CurrentUser
 from app.services.intake_service import read_duplicate_rules, write_duplicate_rules
 
@@ -573,6 +574,7 @@ async def create_program(
         changes=diff({}, data.model_dump()),
         duplicate_message="A programme with that code already exists.",
     )
+    await partner_marketing_service.programme_saved(session, program)
     return program
 
 
@@ -604,4 +606,5 @@ async def update_program(
         changes=diff(before, _fields(program, _PROGRAM_FIELDS)),
         duplicate_message="Conflicting programme details.",
     )
+    await partner_marketing_service.programme_saved(session, program)
     return program
