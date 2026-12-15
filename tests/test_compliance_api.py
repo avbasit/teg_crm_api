@@ -212,7 +212,7 @@ async def as_of_yesterday(db_session_factory) -> None:
     async with db_session_factory() as session:
         await session.execute(
             text(
-                "UPDATE compliance_reminders SET released_at = released_at - interval '1 day' "
+                "UPDATE alerts SET released_at = released_at - interval '1 day' "
                 "WHERE phase IN ('overdue', 'escalated')"
             )
         )

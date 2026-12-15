@@ -1,8 +1,9 @@
 """Admin-editable lookups: lead statuses, labels, markets, programmes, staff locations."""
 
 import uuid
+from decimal import Decimal
 
-from sqlalchemy import Boolean, ForeignKey, SmallInteger, String, Text
+from sqlalchemy import Boolean, ForeignKey, Numeric, SmallInteger, String, Text
 from sqlalchemy.dialects.postgresql import CITEXT, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -81,6 +82,26 @@ class Program(UuidPrimaryKeyMixin, TimestampMixin, Base):
     is_business_formation: Mapped[bool] = mapped_column(Boolean, default=False)
     offered_to_partners: Mapped[bool] = mapped_column(Boolean, default=True)
     """Shown to B2B partners and on the Commission Rates page."""
+    category: Mapped[str | None] = mapped_column(Text)
+    """Programme family (cbi, rbi, business_visa...); its code goes into file numbers."""
+    agent_of_record_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    min_passport_validity_months: Mapped[int | None] = mapped_column(SmallInteger)
+
+
+class ProgramRoute(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """An investment option within a programme (donation, real estate, bond...)."""
+
+    __tablename__ = "program_routes"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id")
+    )
+    program_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("programs.id"))
+    name: Mapped[str] = mapped_column(Text)
+    minimum_investment: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(SmallInteger, default=0)
 
 
 class StaffLocation(UuidPrimaryKeyMixin, TimestampMixin, Base):
@@ -93,5 +114,6 @@ class StaffLocation(UuidPrimaryKeyMixin, TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(CITEXT)
     letter: Mapped[str] = mapped_column(String(1))
+    timezone: Mapped[str] = mapped_column(Text, default="Asia/Dubai")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0)

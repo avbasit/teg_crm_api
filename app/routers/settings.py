@@ -29,6 +29,9 @@ from app.schemas.settings import (
     OrganizationUpdate,
     ProgramCreate,
     ProgramOut,
+    ProgramRouteCreate,
+    ProgramRouteOut,
+    ProgramRouteUpdate,
     ProgramUpdate,
     ReorderRequest,
     StaffLocationCreate,
@@ -373,3 +376,53 @@ async def update_program(
     """Rename, re-country or (de)activate a programme."""
     program = await settings_service.update_program(session, request, current, program_id, body)
     return ProgramOut.model_validate(program)
+
+
+@router.get("/programs/{program_id}/routes", response_model=list[ProgramRouteOut])
+async def list_program_routes(
+    program_id: uuid.UUID, current: CurrentUserDep, session: DbSession
+) -> list[ProgramRouteOut]:
+    """A programme's investment routes (donation, real estate, bond...)."""
+    return [
+        ProgramRouteOut.model_validate(route)
+        for route in await settings_service.list_program_routes(session, current, program_id)
+    ]
+
+
+@router.post(
+    "/programs/{program_id}/routes",
+    response_model=ProgramRouteOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=ERRORS,
+    dependencies=[RequirePermission(CUSTOMIZE, "create")],
+)
+async def create_program_route(
+    program_id: uuid.UUID,
+    body: ProgramRouteCreate,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> ProgramRouteOut:
+    """Add an investment route to a programme."""
+    return ProgramRouteOut.model_validate(
+        await settings_service.create_program_route(session, request, current, program_id, body)
+    )
+
+
+@router.patch(
+    "/program-routes/{route_id}",
+    response_model=ProgramRouteOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission(CUSTOMIZE, "edit")],
+)
+async def update_program_route(
+    route_id: uuid.UUID,
+    body: ProgramRouteUpdate,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> ProgramRouteOut:
+    """Rename, re-price or (de)activate an investment route."""
+    return ProgramRouteOut.model_validate(
+        await settings_service.update_program_route(session, request, current, route_id, body)
+    )

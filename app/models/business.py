@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, SmallInteger, String, Text
 from sqlalchemy.dialects.postgresql import CITEXT, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -82,28 +82,41 @@ class ComplianceEvent(UuidPrimaryKeyMixin, TimestampMixin, Base):
     entity: Mapped[BusinessEntity] = relationship(lazy="joined")
 
 
-class ComplianceReminder(UuidPrimaryKeyMixin, TimestampMixin, Base):
-    """One pop-up phase of a cycle (e.g. 2 months before), released on ``fire_on``."""
+class Alert(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """A pop-up alert for one person (bell, pop-up queue, escalation), from any module.
 
-    __tablename__ = "compliance_reminders"
+    Business Formation alerts are the reminder phases of a compliance cycle (``event_id``,
+    e.g. phase "2_months", released on ``fire_on``). Other modules name what the alert is
+    about with ``subject_type`` / ``subject_id`` (e.g. a processing file).
+    """
+
+    __tablename__ = "alerts"
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("organizations.id")
     )
-    event_id: Mapped[uuid.UUID] = mapped_column(
+    source: Mapped[str] = mapped_column(Text, default="business_formation")
+    event_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("compliance_events.id", ondelete="CASCADE")
     )
+    subject_type: Mapped[str | None] = mapped_column(Text)
+    subject_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     phase: Mapped[str] = mapped_column(Text)
+    level: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    link: Mapped[str | None] = mapped_column(Text)
     fire_on: Mapped[date] = mapped_column(Date)
     recipient_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id")
     )
+    escalation_step: Mapped[int] = mapped_column(SmallInteger, default=0)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snooze_reason: Mapped[str | None] = mapped_column(Text)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
     )
 
-    event: Mapped[ComplianceEvent] = relationship(lazy="joined")
+    event: Mapped[ComplianceEvent | None] = relationship(lazy="joined")

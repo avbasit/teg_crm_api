@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -132,6 +133,13 @@ class LabelIn(BaseModel):
     color: str = Field(pattern=HEX_COLOR)
 
 
+ProgramCategory = Literal[
+    "cbi", "rbi", "business_visa", "talent_visa", "skilled", "dnv", "residency",
+    "student", "company", "other",
+]  # fmt: skip
+Currency = Literal["AED", "USD", "GBP", "EUR", "PKR", "CAD"]
+
+
 class ProgramOut(ApiModel):
     """An immigration programme."""
 
@@ -146,6 +154,11 @@ class ProgramOut(ApiModel):
     offered_to_partners: bool = Field(
         default=True, description="Partners can choose it; it has commission rates."
     )
+    category: ProgramCategory | None = Field(
+        default=None, description="Programme family; its code goes into file numbers."
+    )
+    agent_of_record_required: bool = False
+    min_passport_validity_months: int | None = None
 
 
 class ProgramCreate(BaseModel):
@@ -156,6 +169,9 @@ class ProgramCreate(BaseModel):
     country: str | None = Field(default=None, max_length=60)
     is_business_formation: bool = False
     offered_to_partners: bool = True
+    category: ProgramCategory | None = None
+    agent_of_record_required: bool = False
+    min_passport_validity_months: int | None = Field(default=None, ge=0, le=120)
 
 
 class ProgramUpdate(BaseModel):
@@ -166,6 +182,38 @@ class ProgramUpdate(BaseModel):
     is_active: bool | None = None
     is_business_formation: bool | None = None
     offered_to_partners: bool | None = None
+    category: ProgramCategory | None = None
+    agent_of_record_required: bool | None = None
+    min_passport_validity_months: int | None = Field(default=None, ge=0, le=120)
+
+
+class ProgramRouteOut(ApiModel):
+    """An investment option within a programme."""
+
+    id: uuid.UUID
+    program_id: uuid.UUID
+    name: str
+    minimum_investment: Decimal | None
+    currency: Currency
+    is_active: bool
+    sort_order: int
+
+
+class ProgramRouteCreate(BaseModel):
+    """`POST /settings/programs/{id}/routes`."""
+
+    name: str = Field(min_length=1, max_length=100)
+    minimum_investment: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    currency: Currency = "USD"
+
+
+class ProgramRouteUpdate(BaseModel):
+    """`PATCH /settings/program-routes/{id}`."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    minimum_investment: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    currency: Currency | None = None
+    is_active: bool | None = None
 
 
 class MarketOut(ApiModel):
@@ -196,6 +244,7 @@ class StaffLocationOut(ApiModel):
     id: uuid.UUID
     name: str
     letter: str
+    timezone: str = Field(description="IANA time zone, e.g. Asia/Dubai.")
     is_active: bool
     sort_order: int
     staff_count: int = 0
@@ -206,6 +255,7 @@ class StaffLocationCreate(BaseModel):
 
     name: str = Field(min_length=1, max_length=60)
     letter: str = Field(pattern=r"^[A-Za-z]$", description="One letter, used in staff codes.")
+    timezone: str = Field(default="Asia/Dubai", min_length=1, max_length=60)
 
 
 class StaffLocationUpdate(BaseModel):
@@ -213,6 +263,7 @@ class StaffLocationUpdate(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=60)
     letter: str | None = Field(default=None, pattern=r"^[A-Za-z]$")
+    timezone: str | None = Field(default=None, min_length=1, max_length=60)
     is_active: bool | None = None
 
 

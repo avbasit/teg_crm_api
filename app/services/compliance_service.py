@@ -37,12 +37,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dates import add_months, next_quarterly
 from app.core.errors import forbidden, invalid, not_found
-from app.models.business import BusinessEntity, ComplianceEvent, ComplianceReminder
-from app.models.identity import Role, User
+from app.models.business import Alert, BusinessEntity, ComplianceEvent
+from app.models.identity import User
 from app.models.leads import Activity, Lead, Task
 from app.models.logs import JobRun
 from app.models.organization import Organization
 from app.repositories.audit_repository import add_audit_log
+from app.services import alert_service
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 from app.services.lead_service import get_lead
@@ -117,8 +118,8 @@ async def close_cycle(
     event.status, event.outcome, event.skip_reason = status, outcome, reason
     event.closed_at, event.closed_by_user_id = now, user_id
     await session.execute(
-        update(ComplianceReminder)
-        .where(ComplianceReminder.event_id == event.id, ComplianceReminder.cancelled_at.is_(None))
+        update(Alert)
+        .where(Alert.event_id == event.id, Alert.cancelled_at.is_(None))
         .values(cancelled_at=now)
     )
     if event.task_id:
@@ -144,7 +145,7 @@ async def open_cycle(
     now = now_utc()
     for name, fire in phases:
         session.add(
-            ComplianceReminder(
+            Alert(
                 organization_id=entity.organization_id,
                 event_id=event.id,
                 phase=name,
@@ -173,16 +174,6 @@ async def schedule(
 # --- Releasing reminders (daily job, and at once for late entries) ------------------------
 
 
-async def _super_admin(session: AsyncSession, org_id: uuid.UUID) -> uuid.UUID | None:
-    return await session.scalar(
-        select(User.id)
-        .join(Role, Role.id == User.role_id)
-        .where(User.organization_id == org_id, Role.key == "super_admin", User.status == "active")
-        .order_by(User.created_at)
-        .limit(1)
-    )
-
-
 def _task_due(due: date, org: Organization | None) -> datetime:
     return datetime.combine(due, time(9, 0), tzinfo=_zone(org)).astimezone(UTC)
 
@@ -192,22 +183,22 @@ async def release_due(
 ) -> int:
     """Release every phase whose date has come; idempotent (released phases are skipped)."""
     query = (
-        select(ComplianceReminder, ComplianceEvent, BusinessEntity, Lead)
-        .join(ComplianceEvent, ComplianceEvent.id == ComplianceReminder.event_id)
+        select(Alert, ComplianceEvent, BusinessEntity, Lead)
+        .join(ComplianceEvent, ComplianceEvent.id == Alert.event_id)
         .join(BusinessEntity, BusinessEntity.id == ComplianceEvent.entity_id)
         .join(Lead, Lead.id == BusinessEntity.lead_id)
         .where(
-            ComplianceReminder.organization_id == org.id,
-            ComplianceReminder.released_at.is_(None),
-            ComplianceReminder.cancelled_at.is_(None),
-            ComplianceReminder.fire_on <= today,
+            Alert.organization_id == org.id,
+            Alert.released_at.is_(None),
+            Alert.cancelled_at.is_(None),
+            Alert.fire_on <= today,
             ComplianceEvent.status == "open",
             BusinessEntity.status == "active",
             BusinessEntity.deleted_at.is_(None),
             Lead.deleted_at.is_(None),
         )
-        .order_by(ComplianceReminder.fire_on)
-        .with_for_update(of=ComplianceReminder, skip_locked=True)
+        .order_by(Alert.fire_on)
+        .with_for_update(of=Alert, skip_locked=True)
     )
     if entity_id is not None:
         query = query.where(BusinessEntity.id == entity_id)
@@ -217,9 +208,9 @@ async def release_due(
     for reminder, event, entity, lead in rows:
         recipient = lead.owner_user_id
         if recipient is None:
-            admin = admin or await _super_admin(session, org.id)
+            admin = admin or await alert_service.super_admin_id(session, org.id)
             recipient = admin
-        reminder.released_at, reminder.recipient_user_id = now, recipient
+        alert_service.release(reminder, recipient, now)
         if event.task_id is None:
             task = Task(
                 organization_id=org.id, lead_id=lead.id, assigned_to_user_id=recipient,
@@ -254,19 +245,19 @@ async def _daily(
 ) -> None:  # fmt: skip
     """(Re)show an overdue pop-up today: one row per cycle and phase, released once a day."""
     reminder = await session.scalar(
-        select(ComplianceReminder).where(
-            ComplianceReminder.event_id == event.id, ComplianceReminder.phase == phase
-        )
+        select(Alert).where(Alert.event_id == event.id, Alert.phase == phase)
     )
     if reminder is None:
-        reminder = ComplianceReminder(
-            organization_id=event.organization_id, event_id=event.id, phase=phase, fire_on=today
-        )
+        reminder = Alert(
+            organization_id=event.organization_id, event_id=event.id, phase=phase, fire_on=today,
+            escalation_step=1 if phase == "escalated" else 0,
+        )  # fmt: skip
         session.add(reminder)
     start_of_today = datetime.combine(today, time.min, tzinfo=_zone(org))
     if reminder.released_at is None or reminder.released_at < start_of_today:
         reminder.released_at, reminder.fire_on = now_utc(), today
         reminder.acknowledged_at = reminder.snoozed_until = reminder.cancelled_at = None
+        reminder.snooze_reason = None
     reminder.recipient_user_id = recipient
     reminder.task_id = event.task_id
 
@@ -295,21 +286,17 @@ async def escalate(
     for event, _entity, lead in rows:
         # The countdown pop-ups are replaced by the daily overdue one.
         await session.execute(
-            update(ComplianceReminder)
+            update(Alert)
             .where(
-                ComplianceReminder.event_id == event.id,
-                ComplianceReminder.phase.not_in(("overdue", "escalated")),
-                ComplianceReminder.acknowledged_at.is_(None),
+                Alert.event_id == event.id,
+                Alert.phase.not_in(("overdue", "escalated")),
+                Alert.acknowledged_at.is_(None),
             )
             .values(acknowledged_at=now)
         )
         await _daily(session, event, "overdue", lead.owner_user_id, org, today)
         if lead.owner_user_id is not None:  # (no owner: the Super Admins already get it)
-            owner = await session.get(User, lead.owner_user_id)
-            manager = owner.reports_to_user_id if owner else None
-            if manager is not None:
-                boss = await session.get(User, manager)
-                manager = manager if boss is not None and boss.status == "active" else None
+            manager = await alert_service.escalation_target(session, lead.owner_user_id)
             # recipient None on an escalated pop-up = every Super Admin
             await _daily(session, event, "escalated", manager, org, today)
             event.escalated_at = event.escalated_at or now
@@ -389,15 +376,15 @@ def _visible_to(current: CurrentUser) -> Any:
     manager they were escalated to, or to every Super Admin when there's none.
     """
     mine = Lead.owner_user_id == current.user.id
-    escalated = ComplianceReminder.phase == "escalated"
-    to_me = ComplianceReminder.recipient_user_id == current.user.id
+    escalated = Alert.phase == "escalated"
+    to_me = Alert.recipient_user_id == current.user.id
     if is_super_admin(current):
         return or_(
             and_(~escalated, or_(mine, Lead.owner_user_id.is_(None))),
             # every Super Admin, except the owner (who already has the daily overdue pop-up)
             and_(
                 escalated,
-                or_(to_me, and_(ComplianceReminder.recipient_user_id.is_(None), ~mine)),
+                or_(to_me, and_(Alert.recipient_user_id.is_(None), ~mine)),
             ),
         )
     return or_(and_(~escalated, mine), and_(escalated, to_me))
@@ -410,7 +397,7 @@ def _visible_to(current: CurrentUser) -> Any:
 class ReminderRow:
     """One released reminder with what the pop-up shows."""
 
-    reminder: ComplianceReminder
+    reminder: Alert
     event: ComplianceEvent
     entity: BusinessEntity
     lead: Lead
@@ -425,9 +412,9 @@ async def visible_reminders(
 ) -> list[ReminderRow]:
     """Released reminders for this user; ``pending_only`` = not closed or snoozed (pop-ups)."""
     conditions = [
-        ComplianceReminder.organization_id == current.organization_id,
-        ComplianceReminder.released_at.is_not(None),
-        ComplianceReminder.cancelled_at.is_(None),
+        Alert.organization_id == current.organization_id,
+        Alert.released_at.is_not(None),
+        Alert.cancelled_at.is_(None),
         ComplianceEvent.status == "open",
         BusinessEntity.status == "active",
         BusinessEntity.deleted_at.is_(None),
@@ -435,20 +422,16 @@ async def visible_reminders(
         _visible_to(current),
     ]
     if pending_only:
-        conditions += [
-            ComplianceReminder.acknowledged_at.is_(None),
-            or_(ComplianceReminder.snoozed_until.is_(None),
-                ComplianceReminder.snoozed_until <= now_utc()),
-        ]  # fmt: skip
+        conditions.append(alert_service.pending(now_utc()))
     if since is not None:
-        conditions.append(ComplianceReminder.released_at >= since)
+        conditions.append(Alert.released_at >= since)
     rows = await session.execute(
-        select(ComplianceReminder, ComplianceEvent, BusinessEntity, Lead)
-        .join(ComplianceEvent, ComplianceEvent.id == ComplianceReminder.event_id)
+        select(Alert, ComplianceEvent, BusinessEntity, Lead)
+        .join(ComplianceEvent, ComplianceEvent.id == Alert.event_id)
         .join(BusinessEntity, BusinessEntity.id == ComplianceEvent.entity_id)
         .join(Lead, Lead.id == BusinessEntity.lead_id)
         .where(and_(*conditions))
-        .order_by(ComplianceEvent.due_date, ComplianceReminder.released_at)
+        .order_by(ComplianceEvent.due_date, Alert.released_at)
         .limit(50)
     )
     return [ReminderRow(*row) for row in rows.unique().all()]
@@ -456,7 +439,7 @@ async def visible_reminders(
 
 async def _own_reminder(
     session: AsyncSession, current: CurrentUser, reminder_id: uuid.UUID
-) -> ComplianceReminder:
+) -> Alert:
     rows = await visible_reminders(session, current, pending_only=False)
     reminder = next((r.reminder for r in rows if r.reminder.id == reminder_id), None)
     if reminder is None:
@@ -467,7 +450,7 @@ async def _own_reminder(
 async def acknowledge(session: AsyncSession, current: CurrentUser, reminder_id: uuid.UUID) -> None:
     """Close the pop-up for this phase (the next phase still fires on its date)."""
     reminder = await _own_reminder(session, current, reminder_id)
-    reminder.acknowledged_at = now_utc()
+    alert_service.acknowledge(reminder, now_utc())
     await session.commit()
 
 
@@ -476,7 +459,8 @@ async def snooze(session: AsyncSession, current: CurrentUser, reminder_id: uuid.
     reminder = await _own_reminder(session, current, reminder_id)
     org = await session.get(Organization, current.organization_id)
     tomorrow = org_today(org) + timedelta(days=1)
-    reminder.snoozed_until = datetime.combine(tomorrow, time(RELEASE_HOUR), tzinfo=_zone(org))
+    until = datetime.combine(tomorrow, time(RELEASE_HOUR), tzinfo=_zone(org))
+    alert_service.snooze(reminder, until, now_utc())
     await session.commit()
 
 
@@ -611,11 +595,7 @@ async def reopen_cycle(
     org = await session.get(Organization, current.organization_id)
     assert org is not None
     today = org_today(org)
-    reminders = list(
-        await session.scalars(
-            select(ComplianceReminder).where(ComplianceReminder.event_id == event.id)
-        )
-    )
+    reminders = list(await session.scalars(select(Alert).where(Alert.event_id == event.id)))
     past = [r.fire_on for r in reminders if r.fire_on <= today and r.phase in dict.fromkeys(
         name for name, _, _ in PHASES[event.kind])]  # fmt: skip
     latest = max(past) if past else None

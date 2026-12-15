@@ -45,8 +45,10 @@ async def test_codes_are_given_on_creation_and_never_change(client, make_user, d
     me = await sign_in(client, admin)
     assert number(me["user"]["staff_code"]) >= 1001
 
-    [head] = (await client.get("/api/v1/settings/staff-locations")).json()
+    offices = (await client.get("/api/v1/settings/staff-locations")).json()
+    head = offices[0]  # first in the list, so new staff without a location go here
     assert head["name"] == "Head Office" and head["letter"] == "D" and head["is_active"]
+    assert {o["letter"] for o in offices} >= {"D", "M", "U"}  # Mississauga, UK (0028)
 
     # No location chosen: the first active location's letter.
     first = await add_user(client)
@@ -76,13 +78,13 @@ async def test_codes_are_given_on_creation_and_never_change(client, make_user, d
     assert moved.json()["staff_code"] == first["staff_code"]
     assert moved.json()["staff_location"]["name"] == "Lahore"
     relettered = await client.patch(
-        f"/api/v1/settings/staff-locations/{lahore['id']}", json={"letter": "U"}
+        f"/api/v1/settings/staff-locations/{lahore['id']}", json={"letter": "Q"}
     )
-    assert relettered.status_code == 200 and relettered.json()["letter"] == "U"
+    assert relettered.status_code == 200 and relettered.json()["letter"] == "Q"
     again = (await client.get(f"/api/v1/users/{second['id']}")).json()
     assert again["staff_code"] == second["staff_code"]
     third = await add_user(client, lahore["id"])
-    assert third["staff_code"].startswith("SU")
+    assert third["staff_code"].startswith("SQ")
 
     # A switched-off location can't be chosen; staff counts are shown.
     await client.patch(

@@ -10,7 +10,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import conflict, forbidden, invalid, not_found
-from app.models.configuration import Label, LeadStatus, Market, Program, StaffLocation
+from app.models.configuration import (
+    Label,
+    LeadStatus,
+    Market,
+    Program,
+    ProgramRoute,
+    StaffLocation,
+)
 from app.models.identity import User
 from app.models.organization import Organization
 from app.repositories.audit_repository import add_audit_log, diff
@@ -26,6 +33,8 @@ from app.schemas.settings import (
     OrganizationRulesUpdate,
     OrganizationUpdate,
     ProgramCreate,
+    ProgramRouteCreate,
+    ProgramRouteUpdate,
     ProgramUpdate,
     StaffLocationCreate,
     StaffLocationUpdate,
@@ -46,6 +55,15 @@ async def _flush(session: AsyncSession, duplicate_message: str) -> None:
 
 def _fields(entity: object, names: list[str]) -> dict[str, Any]:
     return {name: getattr(entity, name) for name in names}
+
+
+def _check_timezone(name: str) -> str:
+    """An IANA time zone name, or a 422 explaining the expected form."""
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise invalid("invalid_timezone", "Unknown timezone. Use a name like Asia/Dubai.") from exc
+    return name
 
 
 async def _save(
@@ -98,12 +116,7 @@ async def update_organization(
     before = _fields(org, names)
     updates = data.model_dump(exclude_unset=True)
     if updates.get("timezone"):
-        try:
-            ZoneInfo(updates["timezone"])
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise invalid(
-                "invalid_timezone", "Unknown timezone. Use a name like Asia/Dubai."
-            ) from exc
+        _check_timezone(updates["timezone"])
     for field, value in updates.items():
         if field in ("name", "timezone", "default_currency") and value is None:
             raise invalid("required", f"{field.replace('_', ' ').capitalize()} can't be empty.")
@@ -427,7 +440,7 @@ async def update_market(
 
 # --- Staff locations -------------------------------------------------------------
 
-_LOCATION_FIELDS = ["name", "letter", "is_active"]
+_LOCATION_FIELDS = ["name", "letter", "timezone", "is_active"]
 _LOCATION_TAKEN = "A location with that name or letter already exists."
 
 
@@ -463,6 +476,7 @@ async def create_staff_location(
         organization_id=current.organization_id,
         name=data.name.strip(),
         letter=data.letter.upper(),
+        timezone=_check_timezone(data.timezone.strip()),
         sort_order=(last or 0) + 1,
     )
     session.add(location)
@@ -497,6 +511,8 @@ async def update_staff_location(
             raise invalid("required", f"{field} can't be empty.")
         if field == "letter":
             value = value.upper()
+        if field == "timezone":
+            value = _check_timezone(value.strip())
         setattr(location, field, value.strip() if isinstance(value, str) else value)
     await _save(
         session,
@@ -543,7 +559,17 @@ async def update_duplicate_rules(
 
 # --- Programmes ---------------------------------------------------------------------
 
-_PROGRAM_FIELDS = ["name", "country", "is_active", "is_business_formation", "offered_to_partners"]
+_PROGRAM_FIELDS = [
+    "name", "country", "is_active", "is_business_formation", "offered_to_partners", "category",
+    "agent_of_record_required", "min_passport_validity_months",
+]  # fmt: skip
+_PROGRAM_REQUIRED = (
+    "name",
+    "is_active",
+    "is_business_formation",
+    "offered_to_partners",
+    "agent_of_record_required",
+)
 
 
 async def list_programs(session: AsyncSession, current: CurrentUser) -> list[Program]:
@@ -591,9 +617,7 @@ async def update_program(
         raise not_found("Programme")
     before = _fields(program, _PROGRAM_FIELDS)
     for field, value in data.model_dump(exclude_unset=True).items():
-        if field in ("name", "is_active", "is_business_formation", "offered_to_partners") and (
-            value is None
-        ):
+        if field in _PROGRAM_REQUIRED and value is None:
             raise invalid("required", f"{field} can't be empty.")
         setattr(program, field, value)
     await _save(
@@ -608,3 +632,94 @@ async def update_program(
     )
     await partner_marketing_service.programme_saved(session, program)
     return program
+
+
+# --- Programme routes (investment options) --------------------------------------------
+
+_ROUTE_FIELDS = ["name", "minimum_investment", "currency", "is_active"]
+_ROUTE_TAKEN = "This programme already has a route with that name."
+
+
+async def _program(session: AsyncSession, current: CurrentUser, program_id: uuid.UUID) -> Program:
+    program = await session.get(Program, program_id)
+    if program is None or program.organization_id != current.organization_id:
+        raise not_found("Programme")
+    return program
+
+
+async def list_program_routes(
+    session: AsyncSession, current: CurrentUser, program_id: uuid.UUID
+) -> list[ProgramRoute]:
+    """A programme's investment routes, in display order."""
+    await _program(session, current, program_id)
+    return list(
+        await session.scalars(
+            select(ProgramRoute)
+            .where(ProgramRoute.program_id == program_id)
+            .order_by(ProgramRoute.sort_order, ProgramRoute.name)
+        )
+    )
+
+
+async def create_program_route(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    program_id: uuid.UUID,
+    data: ProgramRouteCreate,
+) -> ProgramRoute:
+    """Add an investment route at the end of the programme's list."""
+    await _program(session, current, program_id)
+    last = await session.scalar(
+        select(func.max(ProgramRoute.sort_order)).where(ProgramRoute.program_id == program_id)
+    )
+    route = ProgramRoute(
+        organization_id=current.organization_id,
+        program_id=program_id,
+        name=data.name.strip(),
+        minimum_investment=data.minimum_investment,
+        currency=data.currency,
+        sort_order=(last or 0) + 1,
+    )
+    session.add(route)
+    await _flush(session, _ROUTE_TAKEN)
+    await _save(
+        session,
+        request,
+        current,
+        entity_type="program_route",
+        entity_id=route.id,
+        action="create",
+        changes=diff({}, {"program_id": str(program_id), **_fields(route, _ROUTE_FIELDS)}),
+        duplicate_message=_ROUTE_TAKEN,
+    )
+    return route
+
+
+async def update_program_route(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    route_id: uuid.UUID,
+    data: ProgramRouteUpdate,
+) -> ProgramRoute:
+    """Rename, re-price or (de)activate an investment route."""
+    route = await session.get(ProgramRoute, route_id)
+    if route is None or route.organization_id != current.organization_id:
+        raise not_found("Route")
+    before = _fields(route, _ROUTE_FIELDS)
+    for field, value in data.model_dump(exclude_unset=True).items():
+        if field in ("name", "currency", "is_active") and value is None:
+            raise invalid("required", f"{field.replace('_', ' ').capitalize()} can't be empty.")
+        setattr(route, field, value.strip() if isinstance(value, str) else value)
+    await _save(
+        session,
+        request,
+        current,
+        entity_type="program_route",
+        entity_id=route.id,
+        action="update",
+        changes=diff(before, _fields(route, _ROUTE_FIELDS)),
+        duplicate_message=_ROUTE_TAKEN,
+    )
+    return route

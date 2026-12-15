@@ -14,8 +14,15 @@ from app.models.ads import (
     IntegrationPage,
 )
 from app.models.base import Base
-from app.models.business import BusinessEntity, ComplianceEvent, ComplianceReminder
-from app.models.configuration import Label, LeadStatus, Market, Program, StaffLocation
+from app.models.business import Alert, BusinessEntity, ComplianceEvent
+from app.models.configuration import (
+    Label,
+    LeadStatus,
+    Market,
+    Program,
+    ProgramRoute,
+    StaffLocation,
+)
 from app.models.identity import (
     AppMenu,
     Role,
@@ -61,6 +68,7 @@ from app.models.partners import (
 from app.models.staff_commission import StaffCommissionRate
 
 __all__ = [
+    "Alert",
     "AgreementAnnex",
     "AgreementCommission",
     "AgreementTemplate",
@@ -84,7 +92,6 @@ __all__ = [
     "AdCampaign",
     "BusinessEntity",
     "ComplianceEvent",
-    "ComplianceReminder",
     "AdInsightDaily",
     "AdSet",
     "Integration",
@@ -108,6 +115,7 @@ __all__ = [
     "Market",
     "Organization",
     "Program",
+    "ProgramRoute",
     "Role",
     "RoleMenuPermission",
     "StaffCommissionRate",
