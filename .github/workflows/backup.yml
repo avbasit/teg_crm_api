@@ -1,0 +1,121 @@
+name: Nightly database backup
+
+# Every night: dump the live Neon database, encrypt it, restore it into a throwaway
+# Postgres on the runner to prove it works, upload it to the private backup folder on
+# Google Drive, and move copies older than 30 days to the Shared Drive's bin.
+# Free: GitHub Actions + Google Drive. No paid Neon plan.
+# Google sign-in is keyless (Workload Identity Federation): TEG's Google organisation
+# does not allow service account keys, so GitHub proves who it is to Google instead.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   BACKUP_DATABASE_URL          Neon *direct* connection string (no "-pooler")
+#   BACKUP_PASSPHRASE            long random passphrase; without it no backup can be opened
+#   BACKUP_DRIVE_FOLDER_ID       the backup folder (service account = Content Manager)
+#   GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<number>/locations/global/workloadIdentityPools/
+#                                   github/providers/github-actions
+#   GCP_SERVICE_ACCOUNT          crm-backup@teg-crm-517011.iam.gserviceaccount.com
+#
+# Nothing here prints data: Actions logs can be read by anyone with access to the repo.
+# Restore steps: teg_crm/docs/backups.md
+
+on:
+  schedule:
+    - cron: "0 23 * * *" # 03:00 Gulf time
+  workflow_dispatch:
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # lets GitHub prove to Google that this is avbasit/teg_crm_api
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      restore:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: restore-check
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+      BACKUP_DRIVE_FOLDER_ID: ${{ secrets.BACKUP_DRIVE_FOLDER_ID }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      RESTORED_DATABASE_URL: postgresql://postgres:restore-check@localhost:5432/postgres
+      BACKUP_KEEP_DAYS: "30"
+    steps:
+      - name: Check the secrets are set
+        run: |
+          missing=""
+          for name in BACKUP_DATABASE_URL BACKUP_PASSPHRASE BACKUP_DRIVE_FOLDER_ID \
+            GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Backup not taken. Missing repository secrets:$missing"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --no-dev
+
+      - name: Install the Postgres 18 client (same version as Neon)
+        run: |
+          sudo apt-get install -y -qq postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -qq postgresql-client-18 > /dev/null
+          /usr/lib/postgresql/18/bin/pg_dump --version
+
+      - name: Dump and encrypt
+        run: |
+          name="teg-crm-$(date -u +%Y-%m-%d_%H%M).dump.gpg"
+          echo "BACKUP_FILE=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
+          /usr/lib/postgresql/18/bin/pg_dump --format=custom --compress=9 --no-owner --no-privileges \
+            --dbname="$BACKUP_DATABASE_URL" --file="$RUNNER_TEMP/crm.dump"
+          gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 \
+            --passphrase-fd 3 --output "$RUNNER_TEMP/$name" "$RUNNER_TEMP/crm.dump" 3<<< "$BACKUP_PASSPHRASE"
+          rm "$RUNNER_TEMP/crm.dump"
+          ls -l "$RUNNER_TEMP/$name" | awk '{print $5 " bytes"}'
+
+      - name: Restore the encrypted copy and compare it with the live database
+        run: |
+          gpg --batch --quiet --pinentry-mode loopback --decrypt --passphrase-fd 3 \
+            --output "$RUNNER_TEMP/check.dump" "$BACKUP_FILE" 3<<< "$BACKUP_PASSPHRASE"
+          # Errors are counted, not printed: their text can quote data.
+          /usr/lib/postgresql/18/bin/pg_restore --no-owner --no-privileges \
+            --dbname="$RESTORED_DATABASE_URL" "$RUNNER_TEMP/check.dump" 2> "$RUNNER_TEMP/restore.log" || true
+          rm "$RUNNER_TEMP/check.dump"
+          errors=$(grep -c "error:" "$RUNNER_TEMP/restore.log" || true)
+          [ "$errors" = "0" ] || echo "::warning::pg_restore reported $errors error(s); the row-count check below decides."
+          uv run --no-sync python scripts/backup_drive.py verify
+
+      - name: Sign in to Google (no key)
+        id: google
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive
+          create_credentials_file: false
+
+      - name: Upload to Google Drive
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: uv run --no-sync python scripts/backup_drive.py upload "$BACKUP_FILE"
+
+      - name: Remove copies older than 30 days
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: uv run --no-sync python scripts/backup_drive.py prune

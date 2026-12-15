@@ -172,10 +172,26 @@ class GoogleDrive:
             ) from exc
         if not isinstance(private_key, rsa.RSAPrivateKey):
             raise DriveNotConfiguredError("The service account key is not an RSA key.")
-        self._key = private_key
+        self._key: rsa.RSAPrivateKey | None = private_key
         self._root = root_folder_id
         self._token: str | None = None
         self._token_expires = 0.0
+
+    @classmethod
+    def with_access_token(cls, token: str, root_folder_id: str) -> "GoogleDrive":
+        """Use an access token obtained elsewhere instead of a key.
+
+        GitHub Actions gets one from Google with keyless sign-in (Workload Identity
+        Federation), where the organisation does not allow service account keys. It
+        lasts about an hour and is not renewed.
+        """
+        drive = cls.__new__(cls)
+        drive._email = ""
+        drive._key = None
+        drive._root = root_folder_id
+        drive._token = token
+        drive._token_expires = time.time() + 3300
+        return drive
 
     @property
     def root_folder_id(self) -> str:
@@ -185,6 +201,8 @@ class GoogleDrive:
     async def _access_token(self) -> str:
         if self._token and time.time() < self._token_expires - 60:
             return self._token
+        if self._key is None:
+            raise DriveError("The Google access token has expired; run the job again.")
         now = int(time.time())
         header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
         claims = _b64(

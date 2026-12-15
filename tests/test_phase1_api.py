@@ -49,8 +49,8 @@ async def test_agent_sees_only_their_work_and_account_menus(client, make_user):
     agent = await make_user("agent")
     body = await sign_in(client, agent)
     assert [m["key"] for m in body["menus"]] == [
-        "dashboard", "leads", "tasks", "business_formation", "marketing_material", "staff_commission",
-        "account"
+        "dashboard", "leads", "tasks", "business_formation", "marketing_material",
+        "staff_commission", "account"
     ]  # fmt: skip
     assert (await client.get("/api/v1/users")).status_code == 403
 
