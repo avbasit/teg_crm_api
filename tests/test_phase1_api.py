@@ -49,8 +49,8 @@ async def test_agent_sees_only_their_work_and_account_menus(client, make_user):
     agent = await make_user("agent")
     body = await sign_in(client, agent)
     assert [m["key"] for m in body["menus"]] == [
-        "dashboard", "leads", "tasks", "business_formation", "marketing_material",
-        "staff_commission", "account"
+        "dashboard", "leads", "tasks", "business_formation", "processing",
+        "marketing_material", "staff_commission", "account"
     ]  # fmt: skip
     assert (await client.get("/api/v1/users")).status_code == 403
 
@@ -381,16 +381,20 @@ ADMIN_SETTINGS = [
     "settings.b2b_templates",
     "settings.b2b_commissions",
     "settings.b2b",
+    "settings.processing_stages",  # Processing P1 (18 Dec 2026)
 ]
 # B2B Partners (7-8 Dec 2026)
 B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates", "b2b.marketing"]
 MARKETING = ["dashboard.pipeline", "dashboard.productivity", "dashboard.marketing"]
 ALL_LEADS = ["leads.all", "leads.unassigned", "leads.duplicates", "leads.import"]
+# Processing P1 (18 Dec 2026): files you work on or sold, and every file in your scope.
+PROCESSING = ["processing.my_files", "processing.files"]
 
 EXPECTED_MENUS = {
     "super_admin": {
         "dashboard": MARKETING,
         "leads": ALL_LEADS,
+        "processing": PROCESSING,
         "campaigns": [],
         "b2b": B2B,
         "users": [],
@@ -400,6 +404,7 @@ EXPECTED_MENUS = {
     "administrator": {
         "dashboard": MARKETING,
         "leads": ALL_LEADS,
+        "processing": PROCESSING,
         "campaigns": [],
         "b2b": B2B,
         "users": [],
@@ -409,6 +414,7 @@ EXPECTED_MENUS = {
     "head_of_sales": {
         "dashboard": MARKETING,
         "leads": ALL_LEADS,
+        "processing": PROCESSING,
         "campaigns": [],
         "users": [],
         "teams": [],
@@ -422,14 +428,16 @@ EXPECTED_MENUS = {
     },
     "sales_manager": {
         "leads": ["leads.all", "leads.unassigned", "leads.duplicates"],
+        "processing": PROCESSING,
         "campaigns": [],
         "users": [],
         "teams": [],
     },
-    "agent": {"leads": ["leads.all"]},
+    "agent": {"leads": ["leads.all"], "processing": PROCESSING},
     # Agent's CRM rights plus the B2B pages (decision 7 Dec 2026).
     "partnerships_manager": {
         "leads": ["leads.all"],
+        "processing": ["processing.files"],
         "b2b": B2B,
         "settings": ["settings.b2b_commissions"],
     },

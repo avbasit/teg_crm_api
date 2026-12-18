@@ -33,6 +33,8 @@ class StatusRef(ApiModel):
     name: str
     color: str
     is_contacted: bool
+    is_won: bool = False
+    """A won deal (offers "Open processing file")."""
 
 
 class LabelRef(ApiModel):

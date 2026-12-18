@@ -65,9 +65,29 @@ from app.models.partners import (
     PartnerToken,
     PartnerUser,
 )
+from app.models.processing import (
+    Applicant,
+    AuthorityReference,
+    FileActivity,
+    FileCounter,
+    FileStaff,
+    ProcessingFile,
+    StageMove,
+    StageTemplate,
+    TemplateStage,
+)
 from app.models.staff_commission import StaffCommissionRate
 
 __all__ = [
+    "Applicant",
+    "AuthorityReference",
+    "FileActivity",
+    "FileCounter",
+    "FileStaff",
+    "ProcessingFile",
+    "StageMove",
+    "StageTemplate",
+    "TemplateStage",
     "Alert",
     "AgreementAnnex",
     "AgreementCommission",

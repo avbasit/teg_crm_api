@@ -11,7 +11,7 @@ class NotificationOut(BaseModel):
     """One line in the bell."""
 
     key: str = Field(description="Stable id, e.g. a:123 (assignment), t:<task>, u:<lead>.")
-    kind: Literal["assigned", "duplicate", "task", "unassigned", "compliance", "b2b"]
+    kind: Literal["assigned", "duplicate", "task", "unassigned", "compliance", "b2b", "processing"]
     title: str
     body: str
     at: datetime

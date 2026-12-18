@@ -249,6 +249,40 @@ async def set_milestone(
     await session.commit()
 
 
+async def follow_processing_stage(
+    session: AsyncSession, lead: Lead, milestone: str, actor_user_id: uuid.UUID
+) -> None:
+    """A processing file reached a stage mapped to ``milestone``: move the client forward.
+
+    Never moves a client back or out of an outcome; the caller commits.
+    """
+    if lead.partner_id is None or milestone not in STEPS or lead.partner_milestone in OUTCOMES:
+        return
+    before = lead.partner_milestone
+    if before in STEPS and STEPS.index(milestone) <= STEPS.index(before):
+        return
+    now = _now()
+    lead.partner_milestone, lead.partner_milestone_at = milestone, now
+    lead.last_activity_at, lead.last_activity_note = now, f"Partner milestone: {LABEL[milestone]}"
+    session.add(
+        Activity(
+            organization_id=lead.organization_id,
+            lead_id=lead.id,
+            user_id=actor_user_id,
+            type="partner_milestone_changed",
+            occurred_at=now,
+            meta={"from": before, "to": milestone, "correction": False, "via": "processing"},
+            is_shared_with_partner=True,
+        )
+    )
+    await _notify(
+        session,
+        lead,
+        f"Update on {_client_name(lead)}: {LABEL[milestone]}",
+        [f"Your client {_client_name(lead)} is now at: {LABEL[milestone]}."],
+    )
+
+
 async def share_update(
     session: AsyncSession, current: CurrentUser, lead_id: uuid.UUID, message: str
 ) -> None:

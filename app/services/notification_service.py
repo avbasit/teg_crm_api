@@ -10,7 +10,8 @@ else has to change when leads arrive:
 - **compliance:** a Business Formation renewal / CT / VAT reminder released for you
   (renewal, CT and VAT tasks don't also raise a "task due" item);
 - **b2b:** for B2B staff, a signed agreement or Annex 1 amendment to review, a duplicate
-  claim to decide, or a document a partner uploaded.
+  claim to decide, or a document a partner uploaded;
+- **processing:** a processing file you were named on (case manager or support staff).
 
 Only the last 7 days count, so imported Jaldi history doesn't flood anyone. Each user's
 read state is ``users.notification_state`` = ``{"read_at": iso, "read": [keys]}``:
@@ -26,11 +27,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.leads import Campaign, Lead, LeadAssignment, Task
+from app.models.processing import FileActivity, ProcessingFile
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 from app.services.lead_service import partner_filter
 
-Kind = Literal["assigned", "duplicate", "task", "unassigned", "compliance", "b2b"]
+Kind = Literal["assigned", "duplicate", "task", "unassigned", "compliance", "b2b", "processing"]
 WINDOW = timedelta(days=7)
 LIMIT = 30
 MAX_READ_KEYS = 300
@@ -197,6 +199,7 @@ async def feed(session: AsyncSession, current: CurrentUser) -> tuple[int, list[I
             )
 
     items += await _b2b_items(session, current, since)
+    items += await _processing_items(session, current, since)
 
     read_at, read_keys = _read_state(current)
     for item in items:
@@ -341,3 +344,34 @@ async def _b2b_items(session: AsyncSession, current: CurrentUser, since: datetim
                 )
             )
     return items
+
+
+async def _processing_items(
+    session: AsyncSession, current: CurrentUser, since: datetime
+) -> list[Item]:
+    """Processing files you were named on by someone else."""
+    rows = await session.execute(
+        select(FileActivity.id, FileActivity.occurred_at, FileActivity.meta, ProcessingFile.id,
+               ProcessingFile.file_number, ProcessingFile.client_name)
+        .join(ProcessingFile, ProcessingFile.id == FileActivity.file_id)
+        .where(
+            FileActivity.target_user_id == current.user.id,
+            FileActivity.type == "assigned",
+            FileActivity.occurred_at >= since,
+        )
+        .order_by(FileActivity.occurred_at.desc())
+        .limit(LIMIT)
+    )  # fmt: skip
+    return [
+        Item(
+            key=f"p:{row_id}",
+            kind="processing",
+            title="Processing file assigned to you"
+            if (meta or {}).get("role") == "case_manager"
+            else "Added to a processing file as support",
+            body=f"{number} · {client}",
+            at=at,
+            link=f"/processing/files/{file_id}",
+        )
+        for row_id, at, meta, file_id, number, client in rows.all()
+    ]

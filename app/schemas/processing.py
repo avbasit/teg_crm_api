@@ -1,0 +1,467 @@
+"""Processing & Tracking: stage lists, processing files, applicants and the file timeline."""
+
+import uuid
+from datetime import date, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.schemas.common import ApiModel
+from app.schemas.users import UserRef
+
+FileStatus = Literal[
+    "draft",
+    "active",
+    "on_hold_client",
+    "on_hold_compliance",
+    "submitted",
+    "decision_received",
+    "completed",
+    "withdrawn",
+    "refused",
+    "cancelled",
+]
+Priority = Literal["normal", "high", "urgent"]
+Relationship = Literal["main", "spouse", "child", "parent", "sibling"]
+ReferenceKind = Literal[
+    "receipt", "ciu_file_number", "i526e_receipt", "visa_application_number", "other"
+]
+Visibility = Literal["internal", "partner", "client"]
+PartnerMilestone = Literal[
+    "stage_1", "stage_2", "stage_3", "stage_4", "stage_5", "stage_6", "stage_7", "stage_8"
+]
+StageState = Literal["done", "current", "upcoming", "skipped"]
+
+
+def _clean(value: str | None) -> str | None:
+    value = (value or "").strip()
+    return value or None
+
+
+# --- Stage lists (Settings › Processing Stages) -------------------------------------------
+
+
+class StageIn(BaseModel):
+    """One stage as the Super Admin edits it."""
+
+    name: str = Field(min_length=1, max_length=120)
+    expected_days: int | None = Field(default=None, ge=0, le=3650)
+    is_mandatory: bool = True
+    client_label: str | None = Field(default=None, max_length=500)
+    exit_criteria: list[str] = Field(default_factory=list, max_length=12)
+    partner_milestone: PartnerMilestone | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Give the stage a name.")
+        return value
+
+    @field_validator("client_label")
+    @classmethod
+    def _label(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+    @field_validator("exit_criteria")
+    @classmethod
+    def _criteria(cls, value: list[str]) -> list[str]:
+        items = [item.strip() for item in value if item.strip()]
+        if any(len(item) > 200 for item in items):
+            raise ValueError("Keep each exit criterion under 200 characters.")
+        return list(dict.fromkeys(items))
+
+
+class StageListSave(BaseModel):
+    """The whole stage list of a programme, in order."""
+
+    stages: list[StageIn] = Field(min_length=1, max_length=40)
+
+    @field_validator("stages")
+    @classmethod
+    def _unique(cls, value: list[StageIn]) -> list[StageIn]:
+        names = [s.name.casefold() for s in value]
+        if len(set(names)) != len(names):
+            raise ValueError("Two stages have the same name.")
+        return value
+
+
+class StageOut(ApiModel):
+    """A stage in a stage list."""
+
+    id: uuid.UUID
+    position: int
+    name: str
+    expected_days: int | None
+    is_mandatory: bool
+    client_label: str | None
+    exit_criteria: list[str]
+    partner_milestone: PartnerMilestone | None
+
+
+class ProgramRef(ApiModel):
+    """A programme, briefly."""
+
+    id: uuid.UUID
+    name: str
+    code: str
+    category: str | None = None
+
+
+class StageListSummary(BaseModel):
+    """One row of Settings › Processing Stages."""
+
+    program: ProgramRef
+    is_active: bool
+    version: int | None
+    stage_count: int
+    open_files: int
+
+
+class StageListOut(BaseModel):
+    """A programme's current stage list."""
+
+    program: ProgramRef
+    template_id: uuid.UUID | None
+    version: int | None
+    stages: list[StageOut]
+    files_on_version: int
+    """Files opened on this version (saving then makes a new version)."""
+
+
+# --- Files ---------------------------------------------------------------------------------
+
+
+class NamedRef(ApiModel):
+    """Something with an id and a name."""
+
+    id: uuid.UUID
+    name: str
+
+
+class OfficeRef(ApiModel):
+    """A TEG office."""
+
+    id: uuid.UUID
+    name: str
+    letter: str
+
+
+class StageRef(BaseModel):
+    """The file's current stage."""
+
+    id: uuid.UUID
+    name: str
+    position: int
+    expected_days: int | None
+    client_label: str | None
+
+
+class LeadBrief(BaseModel):
+    """The lead a file was opened from."""
+
+    id: uuid.UUID
+    full_name: str
+
+
+class FileListItem(BaseModel):
+    """A file in a list."""
+
+    id: uuid.UUID
+    file_number: str
+    client_name: str
+    program: ProgramRef
+    route: NamedRef | None
+    office: OfficeRef | None
+    status: FileStatus
+    priority: Priority
+    current_stage: StageRef | None
+    stage_count: int
+    stage_entered_at: datetime
+    days_in_stage: int
+    overdue: bool
+    """In the current stage longer than its expected days."""
+    case_manager: UserRef | None
+    sales_owner: UserRef | None
+    partner: NamedRef | None
+    lead: LeadBrief | None
+    opened_at: datetime
+    target_submission_date: date | None
+    closed_at: datetime | None
+
+
+class FileStage(BaseModel):
+    """A stage of the file's stage list, with where the file is."""
+
+    id: uuid.UUID
+    position: int
+    name: str
+    expected_days: int | None
+    is_mandatory: bool
+    client_label: str | None
+    exit_criteria: list[str]
+    state: StageState
+    entered_at: datetime | None
+
+
+class ApplicantOut(BaseModel):
+    """An applicant on a file."""
+
+    id: uuid.UUID
+    contact_id: uuid.UUID | None
+    full_name: str
+    relationship: Relationship
+    date_of_birth: date | None
+    nationality: str | None
+    passport_number: str | None
+    passport_expiry: date | None
+    passport_warning: bool
+    """The passport expires sooner than the programme's minimum validity."""
+    is_included: bool
+
+
+class ReferenceOut(BaseModel):
+    """A government number on a file."""
+
+    id: uuid.UUID
+    kind: ReferenceKind
+    value: str
+    issued_on: date | None
+    notes: str | None
+    created_at: datetime
+
+
+class FileAllowed(BaseModel):
+    """What the signed-in user may do on this file."""
+
+    edit: bool
+    assign: bool
+    override: bool
+    statuses: list[FileStatus]
+
+
+class FileDetail(FileListItem):
+    """File 360."""
+
+    template_version: int
+    agent_of_record: str | None
+    agent_of_record_required: bool
+    close_reason: str | None
+    contact_id: uuid.UUID | None
+    support_staff: list[UserRef]
+    stages: list[FileStage]
+    applicants: list[ApplicantOut]
+    references: list[ReferenceOut]
+    allowed: FileAllowed
+
+
+class FileFields(BaseModel):
+    """Fields shared by opening a file from a lead and creating one by hand."""
+
+    program_id: uuid.UUID | None = None
+    route_id: uuid.UUID | None = None
+    office_id: uuid.UUID | None = None
+    case_manager_user_id: uuid.UUID | None = None
+    support_user_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    priority: Priority = "normal"
+    target_submission_date: date | None = None
+    agent_of_record: str | None = Field(default=None, max_length=200)
+
+    @field_validator("agent_of_record")
+    @classmethod
+    def _agent(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+
+class FileOpen(FileFields):
+    """Open a processing file from a won lead (programme defaults to the lead's)."""
+
+
+class FileCreate(FileFields):
+    """New file for a client without a won lead."""
+
+    program_id: uuid.UUID | None = None
+    client_name: str = Field(min_length=2, max_length=200)
+    phone: str | None = Field(default=None, max_length=40)
+    email: str | None = Field(default=None, max_length=200)
+
+    @field_validator("client_name")
+    @classmethod
+    def _client(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class FileUpdate(BaseModel):
+    """Change a file's details (only the fields sent)."""
+
+    client_name: str | None = Field(default=None, min_length=2, max_length=200)
+    route_id: uuid.UUID | None = None
+    office_id: uuid.UUID | None = None
+    priority: Priority | None = None
+    target_submission_date: date | None = None
+    agent_of_record: str | None = Field(default=None, max_length=200)
+
+
+class AssignIn(BaseModel):
+    """Who runs and supports a file."""
+
+    case_manager_user_id: uuid.UUID | None
+    support_user_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+
+
+class StageMoveIn(BaseModel):
+    """Move a file to another stage of its list."""
+
+    to_stage_id: uuid.UUID
+    checked: list[str] = Field(default_factory=list, max_length=12)
+    comment: str | None = Field(default=None, max_length=2000)
+    override_reason: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("comment", "override_reason")
+    @classmethod
+    def _text(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+
+class StatusIn(BaseModel):
+    """Change a file's status."""
+
+    status: FileStatus
+    reason: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+
+class ApplicantIn(BaseModel):
+    """Add an applicant."""
+
+    full_name: str = Field(min_length=2, max_length=200)
+    relationship: Relationship
+    date_of_birth: date | None = None
+    nationality: str | None = Field(default=None, min_length=2, max_length=2)
+    passport_number: str | None = Field(default=None, max_length=40)
+    passport_expiry: date | None = None
+    is_included: bool = True
+
+    @field_validator("nationality")
+    @classmethod
+    def _country(cls, value: str | None) -> str | None:
+        return value.upper() if value else None
+
+    @field_validator("passport_number")
+    @classmethod
+    def _passport(cls, value: str | None) -> str | None:
+        return _clean(value.upper() if value else value)
+
+
+class ApplicantUpdate(BaseModel):
+    """Change an applicant (only the fields sent)."""
+
+    full_name: str | None = Field(default=None, min_length=2, max_length=200)
+    relationship: Relationship | None = None
+    date_of_birth: date | None = None
+    nationality: str | None = Field(default=None, min_length=2, max_length=2)
+    passport_number: str | None = Field(default=None, max_length=40)
+    passport_expiry: date | None = None
+    is_included: bool | None = None
+
+    @field_validator("nationality")
+    @classmethod
+    def _country(cls, value: str | None) -> str | None:
+        return value.upper() if value else None
+
+    @field_validator("passport_number")
+    @classmethod
+    def _passport(cls, value: str | None) -> str | None:
+        return _clean(value.upper() if value else value)
+
+
+class ReferenceIn(BaseModel):
+    """Add a government number."""
+
+    kind: ReferenceKind
+    value: str = Field(min_length=1, max_length=120)
+    issued_on: date | None = None
+    notes: str | None = Field(default=None, max_length=500)
+
+    @field_validator("value")
+    @classmethod
+    def _value(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Enter the number.")
+        return value
+
+    @field_validator("notes")
+    @classmethod
+    def _notes(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+
+class NoteIn(BaseModel):
+    """A note on the file timeline."""
+
+    body: str = Field(min_length=1, max_length=5000)
+    visibility: Visibility = "internal"
+
+    @field_validator("body")
+    @classmethod
+    def _body(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Write the note.")
+        return value
+
+
+class TimelineEntry(BaseModel):
+    """One entry on the file timeline."""
+
+    id: uuid.UUID
+    type: str
+    body: str | None
+    meta: dict[str, Any]
+    visibility: Visibility
+    user: UserRef | None
+    occurred_at: datetime
+
+
+class RouteOption(BaseModel):
+    """An investment route offered when opening a file."""
+
+    id: uuid.UUID
+    name: str
+
+
+class ProgramOption(BaseModel):
+    """A programme a file can be opened on."""
+
+    id: uuid.UUID
+    name: str
+    code: str
+    category: str | None
+    has_stages: bool
+    agent_of_record_required: bool
+    routes: list[RouteOption]
+
+
+class StaffOption(BaseModel):
+    """Someone who can be named on a file."""
+
+    id: uuid.UUID
+    full_name: str
+    username: str
+    role: str
+    office_id: uuid.UUID | None
+
+
+class ProcessingOptions(BaseModel):
+    """Choices for opening and assigning files."""
+
+    programs: list[ProgramOption]
+    offices: list[OfficeRef]
+    staff: list[StaffOption]
+    default_office_id: uuid.UUID | None

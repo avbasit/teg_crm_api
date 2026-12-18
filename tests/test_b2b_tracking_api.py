@@ -425,3 +425,48 @@ async def test_rate_amendment_is_issued_by_admins_only(client, world, make_user,
     profile = (await client.get(f"/api/v1/b2b/partners/{partner['id']}")).json()
     amendments = profile["engagements"][0]["agreement"]["amendments"]
     assert amendments[0]["version"] == 2 and amendments[0]["reason"] == "rate_changed"
+
+
+async def test_partner_client_follows_the_processing_file(client, world, make_user, fakes):
+    _drive, email = fakes
+    partner = await world["make_partner"]()
+    await as_partner(client, partner)
+    await register(client, world["programmes"][0])
+
+    await as_staff(client, await make_user("super_admin"))
+    lead_id = await lead_of(client, partner["id"])
+    saved = await client.put(
+        f"/api/v1/settings/processing-stages/{world['programmes'][0]}",
+        json={"stages": [{"name": "Onboarding"},
+                         {"name": "Documents", "partner_milestone": "stage_1"},
+                         {"name": "Filed", "partner_milestone": "stage_3"}]},
+    )  # fmt: skip
+    assert saved.status_code == 200, saved.text
+    won = next(
+        s["id"]
+        for s in (await client.get("/api/v1/settings/lead-statuses")).json()
+        if s["reference"] == "deal_closed"
+    )
+    await client.post(
+        f"/api/v1/leads/{lead_id}/activities", json={"type": "call", "outcome": "answered"}
+    )
+    assert (
+        await client.patch(f"/api/v1/leads/{lead_id}/status", json={"status_id": won})
+    ).status_code == 200
+    opened = await client.post(f"/api/v1/leads/{lead_id}/processing-files", json={})
+    assert opened.status_code == 201, opened.text
+    file = opened.json()
+    assert file["partner"]["id"] == partner["id"]
+    stages = {s["name"]: s["id"] for s in file["stages"]}
+    move = f"/api/v1/processing/files/{file['id']}/stage"
+    panel = f"/api/v1/b2b/clients/{lead_id}/panel"
+
+    await client.post(move, json={"to_stage_id": stages["Documents"]})
+    assert (await client.get(panel)).json()["milestone"] == "stage_1"
+    assert email.sent[-1].subject == "Update on Nadia Rahman: Process stage 1"
+    await client.post(move, json={"to_stage_id": stages["Filed"]})
+    assert (await client.get(panel)).json()["milestone"] == "stage_3"
+    # Moving the file back never moves the partner's client back.
+    await client.post(move, json={"to_stage_id": stages["Documents"]})
+    await client.post(move, json={"to_stage_id": stages["Filed"]})
+    assert (await client.get(panel)).json()["milestone"] == "stage_3"

@@ -37,7 +37,7 @@ ACTIVITY_TYPES = (
     "duplicate_detected", "imported", "compliance_done", "compliance_skipped",
     "company_liquidated", "compliance_reopened", "partner_registered",
     "partner_attribution_changed", "partner_milestone_changed", "partner_update_shared",
-    "partner_document_requested", "partner_document_uploaded",
+    "partner_document_requested", "partner_document_uploaded", "processing_file_opened",
 )  # fmt: skip
 TASK_TYPES = (
     "call_back", "send_email", "send_whatsapp", "send_text", "meeting",
