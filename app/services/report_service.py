@@ -444,6 +444,7 @@ async def productivity(
     def tasks_done(start: datetime, end: datetime) -> Select[Any]:
         return select(func.count()).where(
             Task.organization_id == current.organization_id,
+            Task.lead_id.is_not(None),
             Task.completed_at >= start,
             Task.completed_at < end,
             *task_people,
@@ -460,6 +461,7 @@ async def productivity(
     overdue = await session.scalar(
         select(func.count()).where(
             Task.organization_id == current.organization_id,
+            Task.lead_id.is_not(None),
             Task.completed_at.is_(None),
             Task.due_at < now_utc(),
             *overdue_people,
@@ -552,6 +554,7 @@ async def productivity(
                 select(Task.completed_by_user_id, func.count())
                 .where(
                     Task.organization_id == current.organization_id,
+                    Task.lead_id.is_not(None),
                     Task.completed_at >= w.start,
                     Task.completed_at < w.end,
                     Task.completed_by_user_id.is_not(None),
@@ -568,6 +571,7 @@ async def productivity(
                 select(Task.assigned_to_user_id, func.count())
                 .where(
                     Task.organization_id == current.organization_id,
+                    Task.lead_id.is_not(None),
                     Task.completed_at.is_(None),
                     Task.due_at < now_utc(),
                     Task.assigned_to_user_id.is_not(None),

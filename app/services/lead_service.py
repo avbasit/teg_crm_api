@@ -43,6 +43,7 @@ from app.schemas.leads import (
     ProgramRef,
     StatusRef,
     TaskCreate,
+    TaskFile,
     TaskLead,
     TaskOut,
     TaskUpdate,
@@ -306,11 +307,12 @@ def to_activity(activity: Activity, statuses: dict[uuid.UUID, str]) -> ActivityO
     )
 
 
-def to_task(task: Task, now: datetime) -> TaskOut:
-    """Task for the API."""
+def to_task(task: Task, now: datetime, files: dict[uuid.UUID, TaskFile] | None = None) -> TaskOut:
+    """Task for the API (``files``: briefs of the processing files of file tasks)."""
     return TaskOut(
         id=task.id,
         type=task.type,
+        title=task.title,
         notes=task.notes,
         due_at=task.due_at,
         completed_at=task.completed_at,
@@ -320,7 +322,10 @@ def to_task(task: Task, now: datetime) -> TaskOut:
             full_name=task.lead.full_name,
             phone=task.lead.phone_e164 or task.lead.phone_raw,
             status=StatusRef.model_validate(task.lead.status),
-        ),
+        )
+        if task.lead
+        else None,
+        file=(files or {}).get(task.file_id) if task.file_id else None,
         assignee=UserRef.model_validate(task.assignee) if task.assignee else None,
     )
 
@@ -813,10 +818,14 @@ async def lead_tasks(session: AsyncSession, current: CurrentUser, lead_id: uuid.
 async def _get_task(session: AsyncSession, current: CurrentUser, task_id: uuid.UUID) -> Task:
     task = await session.scalar(
         select(Task)
-        .where(Task.id == task_id, Task.organization_id == current.organization_id)
+        .where(
+            Task.id == task_id,
+            Task.organization_id == current.organization_id,
+            Task.lead_id.is_not(None),  # file tasks: /processing/tasks/{id}
+        )
         .execution_options(populate_existing=True)
     )
-    if task is None:
+    if task is None or task.lead is None:
         raise not_found("Task")
     owners = await lead_scope(session, current)
     if (

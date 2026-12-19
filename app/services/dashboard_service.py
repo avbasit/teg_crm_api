@@ -62,7 +62,9 @@ async def summary(session: AsyncSession, current: CurrentUser) -> DashboardSumma
     calls_today = await session.scalar(calls)
 
     open_tasks = select(Task).where(
-        Task.organization_id == current.organization_id, Task.completed_at.is_(None)
+        Task.organization_id == current.organization_id,
+        Task.completed_at.is_(None),
+        Task.lead_id.is_not(None),  # sales follow-ups only (file tasks live in My Tasks)
     )
     if owners is not None:
         open_tasks = open_tasks.where(Task.assigned_to_user_id.in_(owners))

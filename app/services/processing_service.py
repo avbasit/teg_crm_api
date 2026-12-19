@@ -12,6 +12,9 @@ can add a note. Data scope ``own`` = files you manage, support or sold; ``team``
 Status is separate from the stage. Stage moves: forward needs the current stage's exit
 criteria ticked and no mandatory stage skipped, otherwise an override with a reason;
 optional stages are skipped freely; backward moves are allowed and logged.
+
+Entering a stage (opening, moving) sets the stage due date and runs the stage's rules
+(a task, notifications): see ``processing_rules``.
 """
 
 import uuid
@@ -30,7 +33,7 @@ from app.core.errors import conflict, forbidden, invalid, not_found
 from app.core.phone import normalise_phone
 from app.models.configuration import Program, ProgramRoute, StaffLocation
 from app.models.identity import RoleMenuPermission, User
-from app.models.leads import Activity, Contact, Lead
+from app.models.leads import Activity, Contact, Lead, Task
 from app.models.partners import Partner
 from app.models.processing import (
     Applicant,
@@ -56,6 +59,9 @@ from app.schemas.processing import (
     FileListItem,
     FileOpen,
     FileStage,
+    FileTaskIn,
+    FileTaskOut,
+    FileTaskUpdate,
     FileUpdate,
     LeadBrief,
     NamedRef,
@@ -74,7 +80,7 @@ from app.schemas.processing import (
     TimelineEntry,
 )
 from app.schemas.users import UserRef
-from app.services import partner_tracking_service
+from app.services import partner_tracking_service, processing_rules
 from app.services.access import CurrentUser, visible_user_ids
 from app.services.intake_service import now_utc
 from app.services.lead_service import get_lead
@@ -239,6 +245,7 @@ async def _extras(session: AsyncSession, files: list[ProcessingFile]) -> _Extras
 def _list_item(file: ProcessingFile, extras: _Extras, now: datetime) -> dict[str, Any]:
     stage = file.current_stage
     days = _days_since(file.stage_entered_at, now)
+    today = processing_rules.local_date(now)
     return {
         "id": file.id,
         "file_number": file.file_number,
@@ -257,11 +264,11 @@ def _list_item(file: ProcessingFile, extras: _Extras, now: datetime) -> dict[str
         "stage_count": len(file.template.stages),
         "stage_entered_at": file.stage_entered_at,
         "days_in_stage": days,
+        "stage_due_on": file.stage_due_on,
         "overdue": bool(
-            stage
-            and stage.expected_days is not None
+            file.stage_due_on is not None
             and file.status not in CLOSED
-            and days > stage.expected_days
+            and today > file.stage_due_on
         ),
         "case_manager": _user(file.case_manager),
         "sales_owner": _user(file.sales_owner),
@@ -358,6 +365,7 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
         )
     ).all()
     today = now.astimezone(HEAD_OFFICE_TZ).date()
+    tasks = await _file_tasks(session, file.id, now)
     return FileDetail(
         **_list_item(file, extras, now),
         template_version=file.template.version,
@@ -379,6 +387,10 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
             )
             for r in references
         ],
+        tasks=tasks,
+        deal_won_at=file.deal_won_at,
+        handover_days=processing_rules.handover_days(file),
+        legacy_ref=file.legacy_ref,
         allowed=FileAllowed(
             edit=_can_edit(current) and file.status not in CLOSED,
             assign=_can_assign(current),
@@ -429,12 +441,8 @@ async def list_files(
     elif filters.state == "closed":
         query = query.where(ProcessingFile.status.in_(CLOSED))
     if filters.state == "overdue":
-        query = query.join(
-            TemplateStage, TemplateStage.id == ProcessingFile.current_stage_id
-        ).where(
-            TemplateStage.expected_days.is_not(None),
-            ProcessingFile.stage_entered_at
-            < func.now() - func.make_interval(0, 0, 0, TemplateStage.expected_days + 1),
+        query = query.where(
+            ProcessingFile.stage_due_on < func.date(func.timezone("Asia/Dubai", func.now()))
         )
     if filters.opened_from:
         query = query.where(
@@ -697,6 +705,7 @@ def _activity(
     visibility: str = "internal",
     target: uuid.UUID | None = None,
     at: datetime | None = None,
+    notified: list[uuid.UUID] | None = None,
 ) -> FileActivity:
     return FileActivity(
         file_id=file.id,
@@ -706,6 +715,7 @@ def _activity(
         meta=meta or {},
         visibility=visibility,
         target_user_id=target,
+        notified_user_ids=notified or [],
         occurred_at=at or now_utc(),
     )
 
@@ -755,9 +765,11 @@ async def _create(
         opened_at=now,
         target_submission_date=body.target_submission_date,
         created_by_user_id=current.user.id,
+        deal_won_at=await processing_rules.deal_won_at(session, lead.id, now) if lead else None,
     )
     session.add(file)
     await session.flush()
+    entered = await processing_rules.enter_stage(session, file, first, current.user.id, now)
     for user_id in support:
         session.add(FileStaff(file_id=file.id, user_id=user_id))
     session.add(
@@ -784,8 +796,10 @@ async def _create(
                 "programme": program.name,
                 "stage": first.name,
                 "from_lead": bool(lead),
+                **_task_meta(entered),
             },
             at=now,
+            notified=entered.notified,
         )
     )
     if case_manager:
@@ -838,6 +852,13 @@ async def _name(session: AsyncSession, user_id: uuid.UUID | None) -> str | None:
         return None
     user = await session.get(User, user_id)
     return user.full_name if user else None
+
+
+def _task_meta(entered: processing_rules.Entered) -> dict[str, Any]:
+    """Timeline meta for the task a stage rule made."""
+    if entered.task is None:
+        return {}
+    return {"task": entered.task.title, "task_due_at": entered.task.due_at.isoformat()}
 
 
 async def open_from_lead(
@@ -1138,6 +1159,7 @@ async def move_stage(
     )
     file.current_stage_id = target.id
     file.stage_entered_at = now
+    entered = await processing_rules.enter_stage(session, file, target, current.user.id, now)
     session.add(
         _activity(
             file,
@@ -1151,8 +1173,10 @@ async def move_stage(
                 "days_in_previous": days,
                 "override_reason": body.override_reason if kind == "override" else None,
                 "skipped": skipped,
+                **_task_meta(entered),
             },
             at=now,
+            notified=entered.notified,
         )
     )
     add_audit_log(
@@ -1464,3 +1488,126 @@ async def add_note(
         user=UserRef.model_validate(current.user),
         occurred_at=entry.occurred_at,
     )
+
+
+# --- File tasks (P2) -----------------------------------------------------------------------
+
+
+def _task_out(task: Task, now: datetime) -> FileTaskOut:
+    return FileTaskOut(
+        id=task.id,
+        title=task.title or "Task",
+        due_at=task.due_at,
+        completed_at=task.completed_at,
+        is_overdue=task.completed_at is None and task.due_at < now,
+        created_from=task.created_from,  # type: ignore[arg-type]
+        assignee=_user(task.assignee),
+    )
+
+
+async def _file_tasks(
+    session: AsyncSession, file_id: uuid.UUID, now: datetime
+) -> list[FileTaskOut]:
+    """Open tasks (soonest first), then the 20 most recently completed."""
+    tasks = (
+        await session.scalars(
+            select(Task)
+            .where(Task.file_id == file_id)
+            .order_by(Task.completed_at.is_not(None), Task.due_at)
+            .execution_options(populate_existing=True)
+        )
+    ).unique()
+    open_, done = [], []
+    for task in tasks:
+        (done if task.completed_at else open_).append(task)
+    done.sort(key=lambda t: t.completed_at or now, reverse=True)
+    return [_task_out(t, now) for t in [*open_, *done[:20]]]
+
+
+async def add_file_task(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    file_id: uuid.UUID,
+    body: FileTaskIn,
+) -> FileDetail:
+    """A task on the file, for the person named (the case manager or you by default)."""
+    _require_edit(current)
+    file = await get_file(session, current, file_id)
+    _open_file(file)
+    assignee = body.assigned_to_user_id or file.case_manager_user_id or current.user.id
+    if assignee != current.user.id:
+        allowed = {s.id for s in await assignable_staff(session, current)}
+        if assignee not in allowed:
+            raise invalid("not_assignable", "That person can't work on processing files.")
+    now = now_utc()
+    if body.due_on < processing_rules.local_date(now):
+        raise invalid("due_in_past", "Choose today or a later day.")
+    task = Task(
+        organization_id=file.organization_id,
+        file_id=file.id,
+        assigned_to_user_id=assignee,
+        type="processing",
+        title=body.title,
+        due_at=processing_rules.due_at(body.due_on),
+        created_from="manual",
+        created_by_user_id=current.user.id,
+    )
+    session.add(task)
+    session.add(
+        _activity(
+            file,
+            current,
+            "task_created",
+            meta={"task": body.title, "due_on": body.due_on.isoformat(),
+                  "to": await _name(session, assignee)},
+            at=now,
+            notified=[assignee] if assignee != current.user.id else [],
+        )
+    )  # fmt: skip
+    await session.commit()
+    return await detail(session, current, file.id)
+
+
+async def update_file_task(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    task_id: uuid.UUID,
+    body: FileTaskUpdate,
+) -> FileTaskOut:
+    """Complete, reopen or move a file task (its assignee, or anyone who can work on the file)."""
+    task = await session.scalar(
+        select(Task)
+        .where(Task.id == task_id, Task.organization_id == current.organization_id)
+        .execution_options(populate_existing=True)
+    )
+    if task is None or task.file_id is None:
+        raise not_found("Task")
+    file = await get_file(session, current, task.file_id)
+    if task.assigned_to_user_id != current.user.id:
+        _require_edit(current)
+    now = now_utc()
+    changed = False
+    if body.completed is not None:
+        if body.completed and task.completed_at is None:
+            task.completed_at, task.completed_by_user_id = now, current.user.id
+            session.add(
+                _activity(file, current, "task_completed", meta={"task": task.title}, at=now)
+            )
+            changed = True
+        elif not body.completed and task.completed_at is not None:
+            task.completed_at, task.completed_by_user_id = None, None
+            session.add(
+                _activity(file, current, "task_reopened", meta={"task": task.title}, at=now)
+            )
+            changed = True
+    if body.due_on is not None and processing_rules.due_at(body.due_on) != task.due_at:
+        if body.due_on < processing_rules.local_date(now):
+            raise invalid("due_in_past", "Choose today or a later day.")
+        task.due_at = processing_rules.due_at(body.due_on)
+        changed = True
+    if changed:
+        await session.commit()
+        await session.refresh(task)
+    return _task_out(task, now)

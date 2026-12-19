@@ -31,6 +31,7 @@ PartnerMilestone = Literal[
     "stage_1", "stage_2", "stage_3", "stage_4", "stage_5", "stage_6", "stage_7", "stage_8"
 ]
 StageState = Literal["done", "current", "upcoming", "skipped"]
+NotifyWho = Literal["case_manager", "sales_owner", "head_of_processing"]
 
 
 def _clean(value: str | None) -> str | None:
@@ -50,6 +51,22 @@ class StageIn(BaseModel):
     client_label: str | None = Field(default=None, max_length=500)
     exit_criteria: list[str] = Field(default_factory=list, max_length=12)
     partner_milestone: PartnerMilestone | None = None
+    task_title: str | None = Field(default=None, max_length=200)
+    """Stage rule: a task created when a file enters the stage."""
+    task_due_days: int | None = Field(default=None, ge=0, le=365)
+    """Days after entering the stage the task is due (empty = the stage's expected days)."""
+    notify: list[NotifyWho] = Field(default_factory=list, max_length=3)
+    """Stage rule: who is notified when a file enters the stage."""
+
+    @field_validator("task_title")
+    @classmethod
+    def _task(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+    @field_validator("notify")
+    @classmethod
+    def _notify(cls, value: list[NotifyWho]) -> list[NotifyWho]:
+        return list(dict.fromkeys(value))
 
     @field_validator("name")
     @classmethod
@@ -98,6 +115,9 @@ class StageOut(ApiModel):
     client_label: str | None
     exit_criteria: list[str]
     partner_milestone: PartnerMilestone | None
+    task_title: str | None
+    task_due_days: int | None
+    notify: list[NotifyWho]
 
 
 class ProgramRef(ApiModel):
@@ -180,8 +200,10 @@ class FileListItem(BaseModel):
     stage_count: int
     stage_entered_at: datetime
     days_in_stage: int
+    stage_due_on: date | None
+    """When the current stage should be finished (entered + expected days)."""
     overdue: bool
-    """In the current stage longer than its expected days."""
+    """Past the current stage's due date."""
     case_manager: UserRef | None
     sales_owner: UserRef | None
     partner: NamedRef | None
@@ -253,6 +275,12 @@ class FileDetail(FileListItem):
     stages: list[FileStage]
     applicants: list[ApplicantOut]
     references: list[ReferenceOut]
+    tasks: list["FileTaskOut"]
+    deal_won_at: datetime | None
+    handover_days: int | None
+    """Days from the deal being won to the file being opened."""
+    legacy_ref: str | None
+    """Where an imported file came from (e.g. "Portugal D2 #1")."""
     allowed: FileAllowed
 
 
@@ -465,3 +493,120 @@ class ProcessingOptions(BaseModel):
     offices: list[OfficeRef]
     staff: list[StaffOption]
     default_office_id: uuid.UUID | None
+
+
+# --- File tasks (P2) -----------------------------------------------------------------------
+
+
+class FileTaskOut(BaseModel):
+    """A task on a processing file."""
+
+    id: uuid.UUID
+    title: str
+    due_at: datetime
+    completed_at: datetime | None
+    is_overdue: bool
+    created_from: Literal["manual", "stage_rule"]
+    assignee: UserRef | None
+
+
+class FileTaskIn(BaseModel):
+    """`POST /processing/files/{id}/tasks`: a task on the file."""
+
+    title: str = Field(min_length=1, max_length=200)
+    due_on: date
+    assigned_to_user_id: uuid.UUID | None = None
+    """Empty = the case manager (or you, when the file has none)."""
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Say what needs doing.")
+        return value
+
+
+class FileTaskUpdate(BaseModel):
+    """`PATCH /processing/tasks/{id}`: complete, reopen or move a file task."""
+
+    completed: bool | None = None
+    due_on: date | None = None
+
+
+# --- Pipeline board (P2) -------------------------------------------------------------------
+
+
+class BoardProgram(BaseModel):
+    """A programme the board can show."""
+
+    id: uuid.UUID
+    name: str
+    code: str
+    open_files: int
+
+
+class BoardColumn(BaseModel):
+    """A stage column (the programme's current stage list)."""
+
+    key: str
+    """The stage name, lower-cased (older lists match by name); ``__other`` for the rest."""
+    name: str
+    position: int
+    expected_days: int | None
+    is_mandatory: bool
+    count: int
+    overdue: int
+
+
+class BoardStage(BaseModel):
+    """A stage of one stage-list version, for moving cards."""
+
+    id: uuid.UUID
+    name: str
+    position: int
+    is_mandatory: bool
+    exit_criteria: list[str]
+
+
+class BoardCard(BaseModel):
+    """A file on the board."""
+
+    id: uuid.UUID
+    file_number: str
+    client_name: str
+    status: FileStatus
+    priority: Priority
+    column: str
+    template_id: uuid.UUID
+    current_stage_id: uuid.UUID | None
+    days_in_stage: int
+    stage_due_on: date | None
+    overdue: bool
+    case_manager: UserRef | None
+    open_tasks: int
+
+
+class Handover(BaseModel):
+    """Deal won → file opened, over the last 12 months."""
+
+    files: int
+    average_days: float | None
+    longest_days: int | None
+
+
+class BoardOut(BaseModel):
+    """`GET /processing/board`."""
+
+    programs: list[BoardProgram]
+    program: ProgramRef | None
+    columns: list[BoardColumn]
+    stages: dict[str, list[BoardStage]]
+    """Stage-list version id → its stages (a card moves within its own version)."""
+    cards: list[BoardCard]
+    handover: Handover
+    can_move: bool
+    can_override: bool
+
+
+FileDetail.model_rebuild()

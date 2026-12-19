@@ -42,6 +42,7 @@ ACTIVITY_TYPES = (
 TASK_TYPES = (
     "call_back", "send_email", "send_whatsapp", "send_text", "meeting",
     "renewal", "ct_filing", "vat_filing",  # Business Formation (created by reminders only)
+    "processing",  # a task on a processing file (stage rules)
 )  # fmt: skip
 
 LeadSourceType = ENUM(*LEAD_SOURCES, name="lead_source", create_type=False)
@@ -269,16 +270,21 @@ class Activity(Base):
 
 
 class Task(UuidPrimaryKeyMixin, TimestampMixin, Base):
-    """A follow-up on a lead."""
+    """A follow-up on a lead, or a task on a processing file (``file_id``, no lead)."""
 
     __tablename__ = "tasks"
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("organizations.id")
     )
-    lead_id: Mapped[uuid.UUID] = mapped_column(
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("leads.id", ondelete="CASCADE")
     )
+    file_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("processing_files.id", ondelete="CASCADE")
+    )
+    title: Mapped[str | None] = mapped_column(Text)
+    created_from: Mapped[str] = mapped_column(Text, default="manual")
     assigned_to_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id")
     )
@@ -293,7 +299,7 @@ class Task(UuidPrimaryKeyMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("users.id")
     )
 
-    lead: Mapped[Lead] = relationship(lazy="joined")
+    lead: Mapped[Lead | None] = relationship(lazy="joined")
     assignee: Mapped[User | None] = relationship(foreign_keys=[assigned_to_user_id], lazy="joined")
 
 

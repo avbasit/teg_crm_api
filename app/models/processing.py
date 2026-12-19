@@ -1,4 +1,4 @@
-"""Processing & Tracking: stage lists, processing files and what hangs off them (migration 0029)."""
+"""Processing & Tracking: stage lists, processing files and what hangs off them (0029, 0030)."""
 
 import uuid
 from datetime import date, datetime
@@ -57,6 +57,9 @@ class TemplateStage(UuidPrimaryKeyMixin, TimestampMixin, Base):
     client_label: Mapped[str | None] = mapped_column(Text)
     exit_criteria: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     partner_milestone: Mapped[str | None] = mapped_column(Text)
+    task_title: Mapped[str | None] = mapped_column(Text)
+    task_due_days: Mapped[int | None] = mapped_column(SmallInteger)
+    notify: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
 
 
 class FileCounter(Base):
@@ -99,6 +102,9 @@ class ProcessingFile(UuidPrimaryKeyMixin, TimestampMixin, Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     close_reason: Mapped[str | None] = mapped_column(Text)
     created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    stage_due_on: Mapped[date | None] = mapped_column(Date)
+    deal_won_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    legacy_ref: Mapped[str | None] = mapped_column(Text)
 
     program: Mapped[Program] = relationship(lazy="joined")
     route: Mapped[ProgramRoute | None] = relationship(lazy="joined")
@@ -192,6 +198,9 @@ class FileActivity(UuidPrimaryKeyMixin, Base):
     meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     visibility: Mapped[str] = mapped_column(Text, default="internal")
     target_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    notified_user_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(UUID(as_uuid=True)), default=list
+    )
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

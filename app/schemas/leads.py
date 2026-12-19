@@ -277,16 +277,26 @@ class TaskLead(BaseModel):
     status: StatusRef
 
 
+class TaskFile(BaseModel):
+    """The processing file a task belongs to."""
+
+    id: uuid.UUID
+    file_number: str
+    client_name: str
+
+
 class TaskOut(BaseModel):
-    """A follow-up task."""
+    """A follow-up task on a lead, or a task on a processing file."""
 
     id: uuid.UUID
     type: str
+    title: str | None
     notes: str | None
     due_at: datetime
     completed_at: datetime | None
     is_overdue: bool
-    lead: TaskLead
+    lead: TaskLead | None
+    file: TaskFile | None = None
     assignee: UserRef | None
 
 

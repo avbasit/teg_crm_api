@@ -1,19 +1,24 @@
-"""`/tasks`: My Tasks (rights: menu `tasks`) and task updates."""
+"""`/tasks`: My Tasks (rights: menu `tasks`) and lead task updates.
+
+My Tasks also lists tasks on processing files (stage rules); those are completed through
+`PATCH /processing/tasks/{id}`.
+"""
 
 import uuid
 from datetime import timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.core.database import DbSession
 from app.core.viewer_time import timezone_for
 from app.dependencies import CurrentUserDep, RequirePermission
 from app.models.leads import Lead, Task
 from app.models.organization import Organization
+from app.models.processing import ProcessingFile
 from app.schemas.common import ErrorResponse, Page
-from app.schemas.leads import TaskOut, TaskUpdate
+from app.schemas.leads import TaskFile, TaskOut, TaskUpdate
 from app.services import lead_service
 from app.services.access import visible_user_ids
 from app.services.dashboard_service import day_bounds
@@ -37,8 +42,11 @@ async def list_tasks(
 
     query = (
         select(Task)
-        .join(Lead, Lead.id == Task.lead_id)
-        .where(Task.organization_id == current.organization_id, Lead.deleted_at.is_(None))
+        .outerjoin(Lead, Lead.id == Task.lead_id)
+        .where(
+            Task.organization_id == current.organization_id,
+            or_(Task.file_id.is_not(None), Lead.deleted_at.is_(None)),  # file tasks have no lead
+        )
     )
     if mine:
         query = query.where(Task.assigned_to_user_id == current.user.id)
@@ -62,9 +70,27 @@ async def list_tasks(
         order = Task.due_at.asc()
 
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = (await session.scalars(query.order_by(order).limit(limit).offset(offset))).unique()
+    rows = list((await session.scalars(query.order_by(order).limit(limit).offset(offset))).unique())
+    file_ids = {t.file_id for t in rows if t.file_id}
+    files = (
+        {
+            file_id: TaskFile(id=file_id, file_number=number, client_name=client)
+            for file_id, number, client in (
+                await session.execute(
+                    select(
+                        ProcessingFile.id, ProcessingFile.file_number, ProcessingFile.client_name
+                    ).where(ProcessingFile.id.in_(file_ids))
+                )
+            ).all()
+        }
+        if file_ids
+        else {}
+    )
     return Page(
-        items=[lead_service.to_task(t, now) for t in rows], total=total, limit=limit, offset=offset
+        items=[lead_service.to_task(t, now, files) for t in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
     )
 
 

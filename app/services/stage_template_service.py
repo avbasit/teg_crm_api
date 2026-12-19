@@ -4,6 +4,9 @@ A Super Admin edits a programme's stages by hand (the ``settings.processing_stag
 edit right). The list is versioned (PR-D2): while no file uses the current version it is
 changed in place; once a file uses it, saving makes a new version and running files keep
 the one they were opened with. A programme with no stage list cannot open files.
+
+Stage rules (P2: task, due days, notify) are behaviour, not structure: when only rules
+change they are updated in place, so running files follow the new rules too.
 """
 
 import uuid
@@ -122,6 +125,9 @@ async def stage_list(
     )
 
 
+RULE_FIELDS = ("task_title", "task_due_days", "notify")
+
+
 def _snapshot(template: StageTemplate | None) -> list[dict[str, object]]:
     if template is None:
         return []
@@ -133,9 +139,16 @@ def _snapshot(template: StageTemplate | None) -> list[dict[str, object]]:
             "client_label": s.client_label,
             "exit_criteria": list(s.exit_criteria),
             "partner_milestone": s.partner_milestone,
+            "task_title": s.task_title,
+            "task_due_days": s.task_due_days,
+            "notify": list(s.notify or []),
         }
         for s in template.stages
     ]
+
+
+def _structure(snapshot: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [{k: v for k, v in stage.items() if k not in RULE_FIELDS} for stage in snapshot]
 
 
 async def save(
@@ -151,6 +164,29 @@ async def save(
     before = _snapshot(template)
     after = [stage.model_dump() for stage in body.stages]
     if before == after:
+        return await stage_list(session, current, program.id)
+    if template is not None and _structure(before) == _structure(after):
+        for stage, new in zip(template.stages, body.stages, strict=True):
+            stage.task_title, stage.task_due_days = new.task_title, new.task_due_days
+            stage.notify = list(new.notify)
+        add_audit_log(
+            session,
+            organization_id=current.organization_id,
+            actor_user_id=current.user.id,
+            entity_type="stage_template",
+            entity_id=template.id,
+            action="stage_rules_saved",
+            changes={
+                "programme": program.name,
+                "version": template.version,
+                "rules": [
+                    [{k: b[k] for k in RULE_FIELDS} for b in before],
+                    [{k: a[k] for k in RULE_FIELDS} for a in after],
+                ],
+            },
+            request=request,
+        )
+        await session.commit()
         return await stage_list(session, current, program.id)
     if template is not None and await _files_on(session, template.id) == 0:
         template.stages.clear()

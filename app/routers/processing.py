@@ -17,11 +17,15 @@ from app.schemas.processing import (
     ApplicantIn,
     ApplicantUpdate,
     AssignIn,
+    BoardOut,
     FileCreate,
     FileDetail,
     FileListItem,
     FileOpen,
     FileStatus,
+    FileTaskIn,
+    FileTaskOut,
+    FileTaskUpdate,
     FileUpdate,
     NoteIn,
     ProcessingOptions,
@@ -33,7 +37,7 @@ from app.schemas.processing import (
     StatusIn,
     TimelineEntry,
 )
-from app.services import processing_service, stage_template_service
+from app.services import processing_board, processing_service, stage_template_service
 from app.services.processing_service import ListFilters
 
 router = APIRouter(tags=["processing"], responses={403: {"model": ErrorResponse}})
@@ -365,3 +369,61 @@ async def remove_reference(
 ) -> FileDetail:
     """Remove a government number entered by mistake."""
     return await processing_service.remove_reference(session, request, current, reference_id)
+
+
+# --- Pipeline board and file tasks (P2) ----------------------------------------------------
+
+
+@router.get("/processing/board", response_model=BoardOut, dependencies=[VIEW])
+async def pipeline_board(
+    current: CurrentUserDep,
+    session: DbSession,
+    program_id: uuid.UUID | None = None,
+    mine: bool = False,
+    case_manager_id: uuid.UUID | None = None,
+    office_id: uuid.UUID | None = None,
+) -> BoardOut:
+    """One programme's open files by stage (the busiest programme when none is given)."""
+    return await processing_board.board(
+        session,
+        current,
+        program_id,
+        mine=mine,
+        case_manager_id=case_manager_id,
+        office_id=office_id,
+    )
+
+
+@router.post(
+    "/processing/files/{file_id}/tasks",
+    response_model=FileDetail,
+    status_code=status.HTTP_201_CREATED,
+    responses=ERRORS,
+    dependencies=[EDIT],
+)
+async def add_file_task(
+    file_id: uuid.UUID,
+    body: FileTaskIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> FileDetail:
+    """Add a task to the file (for the case manager unless someone else is named)."""
+    return await processing_service.add_file_task(session, request, current, file_id, body)
+
+
+@router.patch(
+    "/processing/tasks/{task_id}",
+    response_model=FileTaskOut,
+    responses=ERRORS,
+    dependencies=[VIEW],
+)
+async def update_file_task(
+    task_id: uuid.UUID,
+    body: FileTaskUpdate,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> FileTaskOut:
+    """Complete, reopen or move a file task (its assignee, or anyone who can work on files)."""
+    return await processing_service.update_file_task(session, request, current, task_id, body)

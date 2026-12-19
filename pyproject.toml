@@ -23,6 +23,7 @@ dependencies = [
 dev = [
     "fastapi[standard]>=0.163.1",
     "httpx>=0.28.1",
+    "openpyxl>=3.1",
     "pytest>=9.2.0",
     "ruff>=0.12",
 ]

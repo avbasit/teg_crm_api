@@ -388,7 +388,7 @@ B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates", "b2b
 MARKETING = ["dashboard.pipeline", "dashboard.productivity", "dashboard.marketing"]
 ALL_LEADS = ["leads.all", "leads.unassigned", "leads.duplicates", "leads.import"]
 # Processing P1 (18 Dec 2026): files you work on or sold, and every file in your scope.
-PROCESSING = ["processing.my_files", "processing.files"]
+PROCESSING = ["processing.my_files", "processing.files", "processing.board"]  # Pipeline: P2
 
 EXPECTED_MENUS = {
     "super_admin": {
@@ -437,7 +437,7 @@ EXPECTED_MENUS = {
     # Agent's CRM rights plus the B2B pages (decision 7 Dec 2026).
     "partnerships_manager": {
         "leads": ["leads.all"],
-        "processing": ["processing.files"],
+        "processing": ["processing.files", "processing.board"],
         "b2b": B2B,
         "settings": ["settings.b2b_commissions"],
     },

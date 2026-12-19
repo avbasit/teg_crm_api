@@ -11,7 +11,8 @@ else has to change when leads arrive:
   (renewal, CT and VAT tasks don't also raise a "task due" item);
 - **b2b:** for B2B staff, a signed agreement or Annex 1 amendment to review, a duplicate
   claim to decide, or a document a partner uploaded;
-- **processing:** a processing file you were named on (case manager or support staff).
+- **processing:** a processing file you were named on (case manager or support staff), a
+  stage rule that notifies you, a file task given to you, and file tasks that are due.
 
 Only the last 7 days count, so imported Jaldi history doesn't flood anyone. Each user's
 read state is ``users.notification_state`` = ``{"read_at": iso, "read": [keys]}``:
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import any_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.leads import Campaign, Lead, LeadAssignment, Task
@@ -349,7 +350,16 @@ async def _b2b_items(session: AsyncSession, current: CurrentUser, since: datetim
 async def _processing_items(
     session: AsyncSession, current: CurrentUser, since: datetime
 ) -> list[Item]:
-    """Processing files you were named on by someone else."""
+    """Processing files you were named on, stage-rule notices, and your file tasks due now."""
+    items = await _processing_assignments(session, current, since)
+    items += await _processing_notices(session, current, since)
+    items += await _file_tasks_due(session, current, since)
+    return items
+
+
+async def _processing_assignments(
+    session: AsyncSession, current: CurrentUser, since: datetime
+) -> list[Item]:
     rows = await session.execute(
         select(FileActivity.id, FileActivity.occurred_at, FileActivity.meta, ProcessingFile.id,
                ProcessingFile.file_number, ProcessingFile.client_name)
@@ -374,4 +384,76 @@ async def _processing_items(
             link=f"/processing/files/{file_id}",
         )
         for row_id, at, meta, file_id, number, client in rows.all()
+    ]
+
+
+def _notice_title(activity_type: str, meta: dict[str, Any]) -> str:
+    if activity_type == "task_created":
+        return f"New task: {meta.get('task') or 'a file task'}"
+    if activity_type == "opened":
+        return f"New file at {meta.get('stage') or 'its first stage'}"
+    return f"File moved to {meta.get('to') or 'a new stage'}"
+
+
+async def _processing_notices(
+    session: AsyncSession, current: CurrentUser, since: datetime
+) -> list[Item]:
+    """Stage rules and file tasks that name you (P2)."""
+    rows = await session.execute(
+        select(FileActivity.id, FileActivity.type, FileActivity.occurred_at, FileActivity.meta,
+               ProcessingFile.id, ProcessingFile.file_number, ProcessingFile.client_name)
+        .join(ProcessingFile, ProcessingFile.id == FileActivity.file_id)
+        .where(
+            any_(FileActivity.notified_user_ids) == current.user.id,
+            FileActivity.occurred_at >= since,
+        )
+        .order_by(FileActivity.occurred_at.desc())
+        .limit(LIMIT)
+    )  # fmt: skip
+    items = []
+    for row_id, activity_type, at, meta, file_id, number, client in rows.all():
+        meta = meta or {}
+        task = meta.get("task") if activity_type != "task_created" else None
+        parts = (number, client, f"Task: {task}" if task else None)
+        items.append(
+            Item(
+                key=f"pn:{row_id}",
+                kind="processing",
+                title=_notice_title(activity_type, meta),
+                body=" · ".join(part for part in parts if part),
+                at=at,
+                link=f"/processing/files/{file_id}",
+            )
+        )
+    return items
+
+
+async def _file_tasks_due(
+    session: AsyncSession, current: CurrentUser, since: datetime
+) -> list[Item]:
+    """Your open file tasks that fell due in the window."""
+    now = now_utc()
+    rows = await session.execute(
+        select(Task.id, Task.title, Task.due_at, ProcessingFile.id, ProcessingFile.file_number)
+        .join(ProcessingFile, ProcessingFile.id == Task.file_id)
+        .where(
+            Task.assigned_to_user_id == current.user.id,
+            Task.completed_at.is_(None),
+            Task.due_at >= since,
+            Task.due_at <= now,
+        )
+        .order_by(Task.due_at.desc())
+        .limit(LIMIT)
+    )
+    return [
+        Item(
+            key=f"pt:{task_id}",
+            kind="processing",
+            title="File task overdue" if now - due_at > DUE_NOW else "File task due now",
+            body=f"{title or 'Task'} · {number}",
+            at=due_at,
+            task_id=task_id,
+            link=f"/processing/files/{file_id}",
+        )
+        for task_id, title, due_at, file_id, number in rows.all()
     ]
