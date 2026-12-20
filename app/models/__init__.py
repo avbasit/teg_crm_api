@@ -68,8 +68,11 @@ from app.models.partners import (
 from app.models.processing import (
     Applicant,
     AuthorityReference,
+    DocumentRequirement,
+    DocumentVersion,
     FileActivity,
     FileCounter,
+    FileDocument,
     FileStaff,
     ProcessingFile,
     StageMove,
@@ -81,7 +84,10 @@ from app.models.staff_commission import StaffCommissionRate
 __all__ = [
     "Applicant",
     "AuthorityReference",
+    "DocumentRequirement",
+    "DocumentVersion",
     "FileActivity",
+    "FileDocument",
     "FileCounter",
     "FileStaff",
     "ProcessingFile",

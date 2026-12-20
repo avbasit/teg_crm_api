@@ -382,6 +382,7 @@ ADMIN_SETTINGS = [
     "settings.b2b_commissions",
     "settings.b2b",
     "settings.processing_stages",  # Processing P1 (18 Dec 2026)
+    "settings.document_checklists",  # Processing P3 (20 Dec 2026)
 ]
 # B2B Partners (7-8 Dec 2026)
 B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates", "b2b.marketing"]

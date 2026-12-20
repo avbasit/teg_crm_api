@@ -5,8 +5,9 @@ edit right). The list is versioned (PR-D2): while no file uses the current versi
 changed in place; once a file uses it, saving makes a new version and running files keep
 the one they were opened with. A programme with no stage list cannot open files.
 
-Stage rules (P2: task, due days, notify) are behaviour, not structure: when only rules
-change they are updated in place, so running files follow the new rules too.
+Stage rules (P2: task, due days, notify; P3: documents verified) are behaviour, not
+structure: when only rules change they are updated in place, so running files follow the
+new rules too.
 """
 
 import uuid
@@ -125,7 +126,7 @@ async def stage_list(
     )
 
 
-RULE_FIELDS = ("task_title", "task_due_days", "notify")
+RULE_FIELDS = ("task_title", "task_due_days", "notify", "documents_verified")
 
 
 def _snapshot(template: StageTemplate | None) -> list[dict[str, object]]:
@@ -142,6 +143,7 @@ def _snapshot(template: StageTemplate | None) -> list[dict[str, object]]:
             "task_title": s.task_title,
             "task_due_days": s.task_due_days,
             "notify": list(s.notify or []),
+            "documents_verified": s.documents_verified,
         }
         for s in template.stages
     ]
@@ -169,6 +171,7 @@ async def save(
         for stage, new in zip(template.stages, body.stages, strict=True):
             stage.task_title, stage.task_due_days = new.task_title, new.task_due_days
             stage.notify = list(new.notify)
+            stage.documents_verified = new.documents_verified
         add_audit_log(
             session,
             organization_id=current.organization_id,

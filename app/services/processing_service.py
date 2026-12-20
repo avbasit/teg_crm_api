@@ -14,7 +14,11 @@ criteria ticked and no mandatory stage skipped, otherwise an override with a rea
 optional stages are skipped freely; backward moves are allowed and logged.
 
 Entering a stage (opening, moving) sets the stage due date and runs the stage's rules
-(a task, notifications): see ``processing_rules``.
+(a task, notifications): see ``processing_rules``. A stage can also require every required
+document to be verified first (P3); a Head of Processing can override that with a reason.
+
+Opening a file, adding an applicant or changing one copies the programme's document
+checklist onto the file (``processing_checklist``).
 """
 
 import uuid
@@ -38,8 +42,10 @@ from app.models.partners import Partner
 from app.models.processing import (
     Applicant,
     AuthorityReference,
+    DocumentVersion,
     FileActivity,
     FileCounter,
+    FileDocument,
     FileStaff,
     ProcessingFile,
     StageMove,
@@ -80,7 +86,7 @@ from app.schemas.processing import (
     TimelineEntry,
 )
 from app.schemas.users import UserRef
-from app.services import partner_tracking_service, processing_rules
+from app.services import partner_tracking_service, processing_checklist, processing_rules
 from app.services.access import CurrentUser, visible_user_ids
 from app.services.intake_service import now_utc
 from app.services.lead_service import get_lead
@@ -169,6 +175,16 @@ def _can_assign(current: CurrentUser) -> bool:
     return current.can(MENU, "assign")
 
 
+def can_verify_documents(current: CurrentUser, file: ProcessingFile) -> bool:
+    """Verify documents: the file's case manager or support staff, or Head of Processing and up."""
+    if not (_can_edit(current) and file.status not in CLOSED):
+        return False
+    if _can_assign(current):
+        return True
+    me = current.user.id
+    return file.case_manager_user_id == me or any(s.user_id == me for s in file.staff)
+
+
 def _require_edit(current: CurrentUser) -> None:
     if not _can_edit(current):
         raise forbidden("You can view this file but not change it.")
@@ -179,6 +195,10 @@ def _open_file(file: ProcessingFile) -> None:
         raise invalid(
             "file_closed", f"This file is {STATUS_LABEL[file.status].lower()}. Reopen it first."
         )
+
+
+def _today() -> date:
+    return now_utc().astimezone(HEAD_OFFICE_TZ).date()
 
 
 # --- Views ---------------------------------------------------------------------------------
@@ -346,6 +366,7 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
                 is_mandatory=stage.is_mandatory,
                 client_label=stage.client_label,
                 exit_criteria=list(stage.exit_criteria),
+                documents_verified=stage.documents_verified,
                 state=state,  # type: ignore[arg-type]
                 entered_at=entered.get(stage.id),
             )
@@ -391,10 +412,12 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
         deal_won_at=file.deal_won_at,
         handover_days=processing_rules.handover_days(file),
         legacy_ref=file.legacy_ref,
+        documents=await processing_checklist.file_progress(session, file.id),
         allowed=FileAllowed(
             edit=_can_edit(current) and file.status not in CLOSED,
             assign=_can_assign(current),
             override=_can_assign(current),
+            verify=can_verify_documents(current, file),
             statuses=allowed_statuses(current, file),  # type: ignore[arg-type]
         ),
     )
@@ -777,6 +800,9 @@ async def _create(
             file_id=file.id, contact_id=contact.id, full_name=client_name, relationship_="main"
         )
     )
+    await processing_checklist.sync(
+        session, file, current.user.id, now.astimezone(HEAD_OFFICE_TZ).date()
+    )
     session.add(
         StageMove(
             file_id=file.id,
@@ -1129,6 +1155,14 @@ async def move_stage(
         mandatory = [s.name for s in between if s.is_mandatory]
         if mandatory:
             problems.append("Skips required stage(s): " + ", ".join(mandatory) + ".")
+        gates = [s.name for s in [*between, target] if s.documents_verified]
+        if gates:
+            docs = await processing_checklist.file_progress(session, file.id)
+            if docs.done < docs.required:
+                problems.append(
+                    f"{gates[-1]} needs all required documents verified "
+                    f"({docs.done} of {docs.required} so far)."
+                )
     kind = "forward" if forward else "backward"
     if problems:
         if not _can_assign(current):
@@ -1298,6 +1332,7 @@ async def add_applicant(
         )
     )
     await session.flush()
+    await processing_checklist.sync(session, file, current.user.id, _today())
     add_audit_log(
         session,
         organization_id=current.organization_id,
@@ -1370,6 +1405,7 @@ async def update_applicant(
             changes={"applicant": applicant.full_name, **_jsonable(changes)},
             request=request,
         )
+        await processing_checklist.sync(session, file, current.user.id, _today())
         await session.commit()
     return await detail(session, current, file.id)
 
@@ -1383,6 +1419,17 @@ async def remove_applicant(
     _open_file(file)
     if applicant.relationship_ == "main":
         raise invalid("main_fixed", "The main applicant can't be removed.")
+    uploaded = await session.scalar(
+        select(func.count())
+        .select_from(DocumentVersion)
+        .join(FileDocument, FileDocument.id == DocumentVersion.document_id)
+        .where(FileDocument.applicant_id == applicant.id, DocumentVersion.status == "active")
+    )
+    if uploaded:
+        raise invalid(
+            "applicant_has_documents",
+            f"{applicant.full_name} has uploaded documents. Untick Included instead.",
+        )
     await session.delete(applicant)
     session.add(_activity(file, current, "applicant_removed", meta={"name": applicant.full_name}))
     add_audit_log(

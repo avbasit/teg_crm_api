@@ -1,4 +1,4 @@
-"""Processing & Tracking: stage lists, processing files and what hangs off them (0029, 0030)."""
+"""Processing & Tracking: stage lists, processing files and what hangs off them (0029-0031)."""
 
 import uuid
 from datetime import date, datetime
@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     ARRAY,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -60,6 +61,7 @@ class TemplateStage(UuidPrimaryKeyMixin, TimestampMixin, Base):
     task_title: Mapped[str | None] = mapped_column(Text)
     task_due_days: Mapped[int | None] = mapped_column(SmallInteger)
     notify: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    documents_verified: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class FileCounter(Base):
@@ -105,6 +107,7 @@ class ProcessingFile(UuidPrimaryKeyMixin, TimestampMixin, Base):
     stage_due_on: Mapped[date | None] = mapped_column(Date)
     deal_won_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     legacy_ref: Mapped[str | None] = mapped_column(Text)
+    drive_folder_id: Mapped[str | None] = mapped_column(Text)
 
     program: Mapped[Program] = relationship(lazy="joined")
     route: Mapped[ProgramRoute | None] = relationship(lazy="joined")
@@ -151,6 +154,7 @@ class Applicant(UuidPrimaryKeyMixin, TimestampMixin, Base):
     passport_expiry: Mapped[date | None] = mapped_column(Date)
     is_included: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0)
+    drive_folder_id: Mapped[str | None] = mapped_column(Text)
 
 
 class StageMove(UuidPrimaryKeyMixin, Base):
@@ -206,3 +210,84 @@ class FileActivity(UuidPrimaryKeyMixin, Base):
     )
 
     user: Mapped[User | None] = relationship(lazy="joined", foreign_keys=[user_id])
+
+
+class DocumentRequirement(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """One document on a programme's checklist."""
+
+    __tablename__ = "document_requirements"
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id")
+    program_id: Mapped[uuid.UUID] = _fk("programs.id")
+    position: Mapped[int] = mapped_column(SmallInteger)
+    name: Mapped[str] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
+    applies_to: Mapped[str] = mapped_column(Text)
+    is_required: Mapped[bool] = mapped_column(Boolean, default=True)
+    validity_count: Mapped[int | None] = mapped_column(SmallInteger)
+    validity_unit: Mapped[str | None] = mapped_column(Text)
+    needs_apostille: Mapped[bool] = mapped_column(Boolean, default=False)
+    needs_translation: Mapped[bool] = mapped_column(Boolean, default=False)
+    needs_certified: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_passport: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FileDocument(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """A document on a file, for one applicant (or once per file)."""
+
+    __tablename__ = "file_documents"
+
+    file_id: Mapped[uuid.UUID] = _fk("processing_files.id", ondelete="CASCADE")
+    applicant_id: Mapped[uuid.UUID | None] = _fk("applicants.id", ondelete="CASCADE")
+    requirement_id: Mapped[uuid.UUID | None] = _fk("document_requirements.id")
+    name: Mapped[str] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
+    is_required: Mapped[bool] = mapped_column(Boolean, default=True)
+    validity_count: Mapped[int | None] = mapped_column(SmallInteger)
+    validity_unit: Mapped[str | None] = mapped_column(Text)
+    needs_apostille: Mapped[bool] = mapped_column(Boolean, default=False)
+    needs_translation: Mapped[bool] = mapped_column(Boolean, default=False)
+    needs_certified: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_passport: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(Text, default="requested")
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    is_apostilled: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_translated: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_certified: Mapped[bool] = mapped_column(Boolean, default=False)
+    original_seen: Mapped[bool] = mapped_column(Boolean, default=False)
+    issued_on: Mapped[date | None] = mapped_column(Date)
+    expires_on: Mapped[date | None] = mapped_column(Date)
+    verified_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sort_order: Mapped[int] = mapped_column(SmallInteger, default=0)
+    created_from: Mapped[str] = mapped_column(Text, default="checklist")
+    created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    verified_by: Mapped[User | None] = relationship(
+        lazy="joined", foreign_keys=[verified_by_user_id]
+    )
+
+
+class DocumentVersion(UuidPrimaryKeyMixin, Base):
+    """One upload of a file document (the file itself is in Google Drive)."""
+
+    __tablename__ = "file_document_versions"
+
+    document_id: Mapped[uuid.UUID] = _fk("file_documents.id", ondelete="CASCADE")
+    version: Mapped[int] = mapped_column(SmallInteger)
+    status: Mapped[str] = mapped_column(Text, default="pending")
+    drive_folder_id: Mapped[str] = mapped_column(Text)
+    drive_file_id: Mapped[str | None] = mapped_column(Text)
+    file_name: Mapped[str] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    md5: Mapped[str | None] = mapped_column(Text)
+    uploaded_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    uploaded_by: Mapped[User | None] = relationship(lazy="joined")

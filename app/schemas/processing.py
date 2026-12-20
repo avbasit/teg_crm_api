@@ -57,6 +57,8 @@ class StageIn(BaseModel):
     """Days after entering the stage the task is due (empty = the stage's expected days)."""
     notify: list[NotifyWho] = Field(default_factory=list, max_length=3)
     """Stage rule: who is notified when a file enters the stage."""
+    documents_verified: bool = False
+    """Stage rule: all required documents must be verified before a file enters the stage."""
 
     @field_validator("task_title")
     @classmethod
@@ -118,6 +120,7 @@ class StageOut(ApiModel):
     task_title: str | None
     task_due_days: int | None
     notify: list[NotifyWho]
+    documents_verified: bool
 
 
 class ProgramRef(ApiModel):
@@ -223,6 +226,7 @@ class FileStage(BaseModel):
     is_mandatory: bool
     client_label: str | None
     exit_criteria: list[str]
+    documents_verified: bool = False
     state: StageState
     entered_at: datetime | None
 
@@ -260,7 +264,18 @@ class FileAllowed(BaseModel):
     edit: bool
     assign: bool
     override: bool
+    verify: bool = False
+    """Mark documents verified or needing correction (case manager and support staff on
+    their files, Head of Processing and up on all)."""
     statuses: list[FileStatus]
+
+
+class DocumentProgress(BaseModel):
+    """Required documents verified (or submitted) out of all required documents."""
+
+    required: int
+    done: int
+    percent: int
 
 
 class FileDetail(FileListItem):
@@ -281,6 +296,7 @@ class FileDetail(FileListItem):
     """Days from the deal being won to the file being opened."""
     legacy_ref: str | None
     """Where an imported file came from (e.g. "Portugal D2 #1")."""
+    documents: DocumentProgress
     allowed: FileAllowed
 
 
@@ -567,6 +583,7 @@ class BoardStage(BaseModel):
     position: int
     is_mandatory: bool
     exit_criteria: list[str]
+    documents_verified: bool = False
 
 
 class BoardCard(BaseModel):

@@ -145,6 +145,7 @@ async def board(
                     position=s.position,
                     is_mandatory=s.is_mandatory,
                     exit_criteria=list(s.exit_criteria),
+                    documents_verified=s.documents_verified,
                 )
                 for s in file.template.stages
             ]
@@ -179,6 +180,7 @@ async def board(
                     position=s.position,
                     is_mandatory=s.is_mandatory,
                     exit_criteria=list(s.exit_criteria),
+                    documents_verified=s.documents_verified,
                 )
                 for s in stages
             ],
