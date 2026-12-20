@@ -82,8 +82,11 @@ async def client(db_session_factory: object) -> AsyncIterator[object]:
     from app.main import app
 
     async def override() -> AsyncIterator[object]:
+        from app.services import bell_push
+
         async with db_session_factory() as session:  # type: ignore[operator]
             yield session
+            await bell_push.push_pending(session)  # as get_db_session does
 
     app.dependency_overrides[get_db_session] = override
     transport = httpx.ASGITransport(app=app)

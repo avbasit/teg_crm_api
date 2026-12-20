@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 from app.schemas.processing import FileListItem
 
+PushKind = Literal["leads", "tasks", "processing", "updates"]
+
 AlertLevel = Literal["info", "amber", "red"]
 
 
@@ -90,12 +92,15 @@ class AlertSettings(BaseModel):
     """Phone and browser notifications are set up on the server."""
     push_public_key: str | None
     push_devices: int
+    push_muted: list[PushKind]
+    """Kinds of phone notification switched off: leads, tasks, processing, updates."""
 
 
 class AlertSettingsIn(BaseModel):
-    """Turn alert emails on or off."""
+    """Turn alert emails on or off, and choose which phone notifications to get."""
 
-    email: bool
+    email: bool | None = None
+    push_muted: list[PushKind] | None = None
 
 
 class PushSubscriptionIn(BaseModel):

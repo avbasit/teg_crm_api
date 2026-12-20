@@ -99,10 +99,14 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency that yields one session per request.
 
     Commits only when the route itself calls ``commit()``; anything else is
-    rolled back when the session closes.
+    rolled back when the session closes. When the route gave someone a lead, their
+    phones are notified once it has finished (``bell_push.push_pending``).
     """
+    from app.services import bell_push  # noqa: PLC0415 - services import this module
+
     async with get_session_factory()() as session:
-        yield session
+        yield session  # a route that raises doesn't come back here
+        await bell_push.push_pending(session)
 
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]

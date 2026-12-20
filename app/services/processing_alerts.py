@@ -54,7 +54,7 @@ from app.models.processing import (
     PushSubscription,
 )
 from app.repositories.audit_repository import add_audit_log
-from app.services import partner_email, processing_checklist, processing_sla
+from app.services import bell_push, partner_email, processing_checklist, processing_sla
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 from app.services.processing_rules import heads_of_processing, local_date
@@ -622,20 +622,10 @@ async def deliver(session: AsyncSession, alerts: list[Alert]) -> dict[str, int]:
                 emails += 1
             except Exception as exc:  # noqa: BLE001 - an email failure never stops the job
                 log.warning("Alert email to user %s failed: %s", person, exc)
-        for sub in subscriptions.get(person, []):
-            for alert in _push_batch(mine):
-                try:
-                    await pusher.send(  # type: ignore[union-attr]
-                        push_module.Target(sub.endpoint, sub.p256dh, sub.auth), alert
-                    )
-                    pushes += 1
-                    sub.last_sent_at = now_utc()
-                except push_module.PushGone:
-                    await session.delete(sub)
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("Push to user %s failed: %s", person, exc)
-                    break
+        if pusher is not None and "processing" not in (user.push_muted or []):
+            pushes += await bell_push.send_all(
+                session, pusher, subscriptions.get(person, []), _push_batch(mine)
+            )
     await session.flush()
     return {"emails": emails, "pushes": pushes}
 

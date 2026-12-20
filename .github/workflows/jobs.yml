@@ -11,12 +11,13 @@ on:
     - cron: "0 4 * * *" # 08:00 Gulf time: Business Formation renewal / CT / VAT reminders
     - cron: "7-59/15 * * * *" # pick up partner marketing material added in Google Drive
     - cron: "23 * * * *" # hourly: processing alerts (stage overrun, documents, RFEs, inactivity)
+    - cron: "2-59/5 * * * *" # phone notifications: task reminders, new leads, notices
   workflow_dispatch:
     inputs:
       job:
         description: "Job to run now"
         type: choice
-        options: [leads, spend, compliance-reminders, marketing, processing-alerts]
+        options: [leads, spend, compliance-reminders, marketing, processing-alerts, push]
         default: leads
 
 jobs:
@@ -27,7 +28,7 @@ jobs:
       - name: Call the API
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-          JOB: ${{ github.event.inputs.job || (github.event.schedule == '30 0 * * *' && 'spend') || (github.event.schedule == '0 4 * * *' && 'compliance-reminders') || (github.event.schedule == '7-59/15 * * * *' && 'marketing') || (github.event.schedule == '23 * * * *' && 'processing-alerts') || 'leads' }}
+          JOB: ${{ github.event.inputs.job || (github.event.schedule == '30 0 * * *' && 'spend') || (github.event.schedule == '0 4 * * *' && 'compliance-reminders') || (github.event.schedule == '7-59/15 * * * *' && 'marketing') || (github.event.schedule == '23 * * * *' && 'processing-alerts') || (github.event.schedule == '2-59/5 * * * *' && 'push') || 'leads' }}
         run: |
           if [ -z "$CRON_SECRET" ]; then
             echo "CRON_SECRET is not set yet; skipping."

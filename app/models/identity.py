@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, SmallInteger, Text
-from sqlalchemy.dialects.postgresql import CITEXT, INET, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, CITEXT, INET, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UuidPrimaryKeyMixin
@@ -97,6 +97,7 @@ class User(UuidPrimaryKeyMixin, TimestampMixin, Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notification_state: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     alert_email: Mapped[bool] = mapped_column(Boolean, default=False)
+    push_muted: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
 
     second_role_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("roles.id")

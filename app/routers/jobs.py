@@ -15,6 +15,7 @@ from app.core.database import DbSession
 from app.core.errors import AppError
 from app.integrations.meta import MetaError
 from app.services import (
+    bell_push,
     compliance_service,
     meta_service,
     partner_marketing_service,
@@ -36,7 +37,9 @@ def _check(authorization: str | None) -> None:
 
 @router.get("/{job}")
 async def run_job(
-    job: Literal["leads", "spend", "compliance-reminders", "marketing", "processing-alerts"],
+    job: Literal[
+        "leads", "spend", "compliance-reminders", "marketing", "processing-alerts", "push"
+    ],
     session: DbSession,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, object]:
@@ -45,8 +48,11 @@ async def run_job(
     ``compliance-reminders``: Business Formation renewal / CT / VAT reminders (08:00 Dubai).
     ``marketing``: pick up marketing material (partner and staff) added in Google Drive.
     ``processing-alerts``: stage overrun, documents, RFE and inactivity alerts (hourly).
+    ``push``: phone notifications for new leads, task reminders and notices (every 5 min).
     """
     _check(authorization)
+    if job == "push":
+        return {"job": job, "results": await bell_push.run_job(session)}
     if job == "processing-alerts":
         return {"job": job, "results": await processing_alerts.run_job(session)}
     if job == "marketing":

@@ -23,7 +23,7 @@ from app.schemas.processing_alerts import (
     RiskReason,
     SnoozeIn,
 )
-from app.services import processing_alerts, processing_service
+from app.services import bell_push, processing_alerts, processing_service
 from app.services.intake_service import now_utc
 from app.services.processing_service import MENU
 
@@ -199,6 +199,7 @@ async def _settings(current: CurrentUserDep, session: DbSession) -> AlertSetting
         push_available=push_module.push_available(),
         push_public_key=get_settings().vapid_public_key or None,
         push_devices=await processing_alerts.subscription_count(session, current),
+        push_muted=[k for k in current.user.push_muted or [] if k in bell_push.PUSH_KINDS],
     )
 
 
@@ -212,8 +213,11 @@ async def alert_settings(current: CurrentUserDep, session: DbSession) -> AlertSe
 async def save_alert_settings(
     body: AlertSettingsIn, current: CurrentUserDep, session: DbSession
 ) -> AlertSettings:
-    """Turn alert emails on or off for me."""
-    current.user.alert_email = body.email
+    """Turn alert emails on or off for me, and choose which phone notifications I get."""
+    if body.email is not None:
+        current.user.alert_email = body.email
+    if body.push_muted is not None:
+        current.user.push_muted = sorted(set(body.push_muted))
     await session.commit()
     return await _settings(current, session)
 
