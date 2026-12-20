@@ -96,6 +96,7 @@ class User(UuidPrimaryKeyMixin, TimestampMixin, Base):
     legacy_jaldi_id: Mapped[int | None] = mapped_column(Integer)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notification_state: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    alert_email: Mapped[bool] = mapped_column(Boolean, default=False)
 
     second_role_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("roles.id")

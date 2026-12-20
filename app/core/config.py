@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     # B2B Collaborator Portal (partners.tegconsultancy.com pages under /partner).
     resend_api_key: str | None = None
     partner_email_from: str = "TEG Consultancy <partners@tegconsultancy.com>"
+    alert_email_from: str | None = None
+    """Sender of staff alert emails (a Resend-verified address); PARTNER_EMAIL_FROM if unset."""
+    vapid_public_key: str | None = None
+    """Web push (alerts on phones): the VAPID key pair and a contact (mailto:...)."""
+    vapid_private_key: str | None = None
+    vapid_subject: str = "mailto:partners@tegconsultancy.com"
     google_service_account_json: str | None = None
     """The service account's JSON key (one line). It must be Content Manager on the B2B
     Shared Drive folder."""

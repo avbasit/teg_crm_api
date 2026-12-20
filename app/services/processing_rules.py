@@ -83,6 +83,9 @@ async def enter_stage(
 ) -> Entered:
     """Set the stage due date and, with ``rules``, run the stage's task and notify rules."""
     today = local_date(now)
+    file.paused_seconds = 0  # a new stage starts a new clock (still paused if on hold)
+    if file.paused_at is not None:
+        file.paused_at = now
     file.stage_due_on = (
         today + timedelta(days=stage.expected_days) if stage.expected_days is not None else None
     )

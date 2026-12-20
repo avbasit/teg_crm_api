@@ -32,6 +32,8 @@ PartnerMilestone = Literal[
 ]
 StageState = Literal["done", "current", "upcoming", "skipped"]
 NotifyWho = Literal["case_manager", "sales_owner", "head_of_processing"]
+ExpectedUnit = Literal["days", "weeks"]
+ClockLevel = Literal["none", "green", "amber", "red", "paused"]
 
 
 def _clean(value: str | None) -> str | None:
@@ -47,6 +49,8 @@ class StageIn(BaseModel):
 
     name: str = Field(min_length=1, max_length=120)
     expected_days: int | None = Field(default=None, ge=0, le=3650)
+    """Calendar days (weeks are sent as days x 7, with ``expected_unit`` "weeks")."""
+    expected_unit: ExpectedUnit = "days"
     is_mandatory: bool = True
     client_label: str | None = Field(default=None, max_length=500)
     exit_criteria: list[str] = Field(default_factory=list, max_length=12)
@@ -113,6 +117,7 @@ class StageOut(ApiModel):
     position: int
     name: str
     expected_days: int | None
+    expected_unit: ExpectedUnit
     is_mandatory: bool
     client_label: str | None
     exit_criteria: list[str]
@@ -178,6 +183,7 @@ class StageRef(BaseModel):
     name: str
     position: int
     expected_days: int | None
+    expected_unit: ExpectedUnit
     client_label: str | None
 
 
@@ -186,6 +192,16 @@ class LeadBrief(BaseModel):
 
     id: uuid.UUID
     full_name: str
+
+
+class StageClock(BaseModel):
+    """The stage clock: calendar days in the stage against its expected days (P4)."""
+
+    level: ClockLevel
+    """green / amber (from 80%) / red (from 100%); paused while On hold (client)."""
+    percent: int | None
+    days_used: int
+    expected_days: int | None
 
 
 class FileListItem(BaseModel):
@@ -207,6 +223,7 @@ class FileListItem(BaseModel):
     """When the current stage should be finished (entered + expected days)."""
     overdue: bool
     """Past the current stage's due date."""
+    clock: StageClock
     case_manager: UserRef | None
     sales_owner: UserRef | None
     partner: NamedRef | None
@@ -258,6 +275,20 @@ class ReferenceOut(BaseModel):
     created_at: datetime
 
 
+class QueryOut(BaseModel):
+    """A request for evidence (RFE) or other query from the authority."""
+
+    id: uuid.UUID
+    received_on: date
+    description: str
+    response_due_on: date | None
+    responded_on: date | None
+    outcome: str | None
+    days_left: int | None
+    """Days to the response deadline (negative = overdue); none once answered or undated."""
+    created_at: datetime
+
+
 class FileAllowed(BaseModel):
     """What the signed-in user may do on this file."""
 
@@ -297,6 +328,7 @@ class FileDetail(FileListItem):
     legacy_ref: str | None
     """Where an imported file came from (e.g. "Portugal D2 #1")."""
     documents: DocumentProgress
+    queries: list[QueryOut]
     allowed: FileAllowed
 
 
@@ -443,6 +475,37 @@ class ReferenceIn(BaseModel):
     @field_validator("notes")
     @classmethod
     def _notes(cls, value: str | None) -> str | None:
+        return _clean(value)
+
+
+class QueryIn(BaseModel):
+    """Log a query (RFE) from the authority."""
+
+    received_on: date
+    description: str = Field(min_length=1, max_length=2000)
+    response_due_on: date | None = None
+
+    @field_validator("description")
+    @classmethod
+    def _description(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Say what the authority asked for.")
+        return value
+
+
+class QueryUpdate(BaseModel):
+    """Change a query, or record the answer (responded on, outcome)."""
+
+    received_on: date | None = None
+    description: str | None = Field(default=None, min_length=1, max_length=2000)
+    response_due_on: date | None = None
+    responded_on: date | None = None
+    outcome: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("outcome")
+    @classmethod
+    def _outcome(cls, value: str | None) -> str | None:
         return _clean(value)
 
 
@@ -600,6 +663,7 @@ class BoardCard(BaseModel):
     days_in_stage: int
     stage_due_on: date | None
     overdue: bool
+    clock: StageClock
     case_manager: UserRef | None
     open_tasks: int
 

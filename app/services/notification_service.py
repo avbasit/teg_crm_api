@@ -354,7 +354,28 @@ async def _processing_items(
     items = await _processing_assignments(session, current, since)
     items += await _processing_notices(session, current, since)
     items += await _file_tasks_due(session, current, since)
+    items += await _processing_alerts(session, current, since)
     return items
+
+
+async def _processing_alerts(
+    session: AsyncSession, current: CurrentUser, since: datetime
+) -> list[Item]:
+    """Processing alerts raised for you (stage overrun, documents, RFEs, no activity)."""
+    from app.services import processing_alerts
+
+    return [
+        Item(
+            key=f"pa:{a.id}:{int(a.released_at.timestamp())}",
+            kind="processing",
+            title=a.title or "Processing alert",
+            body=a.body or "",
+            at=a.released_at,
+            link=a.link,
+        )
+        for a in await processing_alerts.recent_for_bell(session, current, since)
+        if a.released_at is not None
+    ]
 
 
 async def _processing_assignments(

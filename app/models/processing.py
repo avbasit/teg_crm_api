@@ -54,6 +54,7 @@ class TemplateStage(UuidPrimaryKeyMixin, TimestampMixin, Base):
     position: Mapped[int] = mapped_column(SmallInteger)
     name: Mapped[str] = mapped_column(Text)
     expected_days: Mapped[int | None] = mapped_column(SmallInteger)
+    expected_unit: Mapped[str] = mapped_column(Text, default="days")
     is_mandatory: Mapped[bool] = mapped_column(Boolean, default=True)
     client_label: Mapped[str | None] = mapped_column(Text)
     exit_criteria: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
@@ -108,6 +109,8 @@ class ProcessingFile(UuidPrimaryKeyMixin, TimestampMixin, Base):
     deal_won_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     legacy_ref: Mapped[str | None] = mapped_column(Text)
     drive_folder_id: Mapped[str | None] = mapped_column(Text)
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_seconds: Mapped[int] = mapped_column(BigInteger, default=0)
 
     program: Mapped[Program] = relationship(lazy="joined")
     route: Mapped[ProgramRoute | None] = relationship(lazy="joined")
@@ -291,3 +294,32 @@ class DocumentVersion(UuidPrimaryKeyMixin, Base):
     )
 
     uploaded_by: Mapped[User | None] = relationship(lazy="joined")
+
+
+class AuthorityQuery(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """A request for evidence (or other query) from a government authority."""
+
+    __tablename__ = "authority_queries"
+
+    file_id: Mapped[uuid.UUID] = _fk("processing_files.id", ondelete="CASCADE")
+    received_on: Mapped[date] = mapped_column(Date)
+    description: Mapped[str] = mapped_column(Text)
+    response_due_on: Mapped[date | None] = mapped_column(Date)
+    responded_on: Mapped[date | None] = mapped_column(Date)
+    outcome: Mapped[str | None] = mapped_column(Text)
+    created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PushSubscription(UuidPrimaryKeyMixin, Base):
+    """A browser or phone a user allowed to receive alerts on (web push)."""
+
+    __tablename__ = "push_subscriptions"
+
+    user_id: Mapped[uuid.UUID] = _fk("users.id", ondelete="CASCADE")
+    endpoint: Mapped[str] = mapped_column(Text)
+    p256dh: Mapped[str] = mapped_column(Text)
+    auth: Mapped[str] = mapped_column(Text)
+    user_agent: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

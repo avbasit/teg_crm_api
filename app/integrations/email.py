@@ -28,6 +28,8 @@ class Message:
     subject: str
     html: str
     text: str
+    sender: str | None = None
+    """Who it is from (default: ``PARTNER_EMAIL_FROM``)."""
 
 
 class EmailApi(Protocol):
@@ -51,7 +53,7 @@ class ResendEmail:
                 RESEND_URL,
                 headers={"Authorization": f"Bearer {self._key}"},
                 json={
-                    "from": self._from,
+                    "from": message.sender or self._from,
                     "to": [message.to],
                     "subject": message.subject,
                     "html": message.html,

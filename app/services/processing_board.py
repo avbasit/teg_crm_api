@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.configuration import Program
 from app.models.leads import Task
+from app.models.organization import Organization
 from app.models.processing import ProcessingFile, StageTemplate, TemplateStage
 from app.schemas.processing import (
     BoardCard,
@@ -23,9 +24,10 @@ from app.schemas.processing import (
     BoardStage,
     Handover,
     ProgramRef,
+    StageClock,
 )
 from app.schemas.users import UserRef
-from app.services import processing_rules
+from app.services import processing_rules, processing_sla
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 from app.services.processing_service import CLOSED, MENU, _involving, _scoped
@@ -132,6 +134,8 @@ async def board(
 
     now = now_utc()
     today = processing_rules.local_date(now)
+    org = await session.get(Organization, current.organization_id)
+    rules = processing_sla.rules_of(org.settings if org else None)
     column_keys = {_key(s.name) for s in stages}
     versions: dict[str, list[BoardStage]] = {}
     cards: list[BoardCard] = []
@@ -150,7 +154,9 @@ async def board(
                 for s in file.template.stages
             ]
         stage_key = _key(file.current_stage.name) if file.current_stage else ""
-        overdue = file.stage_due_on is not None and today > file.stage_due_on
+        overdue = (
+            file.stage_due_on is not None and file.paused_at is None and today > file.stage_due_on
+        )
         cards.append(
             BoardCard(
                 id=file.id,
@@ -164,6 +170,7 @@ async def board(
                 days_in_stage=max(0, (now - file.stage_entered_at).days),
                 stage_due_on=file.stage_due_on,
                 overdue=overdue,
+                clock=StageClock(**vars(processing_sla.clock(file, now, rules))),
                 case_manager=UserRef.model_validate(file.case_manager)
                 if file.case_manager
                 else None,

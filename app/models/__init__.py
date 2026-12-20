@@ -67,6 +67,7 @@ from app.models.partners import (
 )
 from app.models.processing import (
     Applicant,
+    AuthorityQuery,
     AuthorityReference,
     DocumentRequirement,
     DocumentVersion,
@@ -75,6 +76,7 @@ from app.models.processing import (
     FileDocument,
     FileStaff,
     ProcessingFile,
+    PushSubscription,
     StageMove,
     StageTemplate,
     TemplateStage,
@@ -83,6 +85,7 @@ from app.models.staff_commission import StaffCommissionRate
 
 __all__ = [
     "Applicant",
+    "AuthorityQuery",
     "AuthorityReference",
     "DocumentRequirement",
     "DocumentVersion",
@@ -91,6 +94,7 @@ __all__ = [
     "FileCounter",
     "FileStaff",
     "ProcessingFile",
+    "PushSubscription",
     "StageMove",
     "StageTemplate",
     "TemplateStage",

@@ -5,9 +5,9 @@ edit right). The list is versioned (PR-D2): while no file uses the current versi
 changed in place; once a file uses it, saving makes a new version and running files keep
 the one they were opened with. A programme with no stage list cannot open files.
 
-Stage rules (P2: task, due days, notify; P3: documents verified) are behaviour, not
-structure: when only rules change they are updated in place, so running files follow the
-new rules too.
+Stage rules (P2: task, due days, notify; P3: documents verified; P4: expected time) are
+behaviour, not structure: when only rules change they are updated in place, so running
+files follow the new rules too (a re-timed stage gives its running files a new due date).
 """
 
 import uuid
@@ -27,6 +27,7 @@ from app.schemas.processing import (
     StageListSummary,
     StageOut,
 )
+from app.services import processing_sla
 from app.services.access import CurrentUser
 
 CLOSED = ("completed", "withdrawn", "refused", "cancelled")
@@ -126,7 +127,14 @@ async def stage_list(
     )
 
 
-RULE_FIELDS = ("task_title", "task_due_days", "notify", "documents_verified")
+RULE_FIELDS = (
+    "expected_days",
+    "expected_unit",
+    "task_title",
+    "task_due_days",
+    "notify",
+    "documents_verified",
+)
 
 
 def _snapshot(template: StageTemplate | None) -> list[dict[str, object]]:
@@ -136,6 +144,7 @@ def _snapshot(template: StageTemplate | None) -> list[dict[str, object]]:
         {
             "name": s.name,
             "expected_days": s.expected_days,
+            "expected_unit": s.expected_unit,
             "is_mandatory": s.is_mandatory,
             "client_label": s.client_label,
             "exit_criteria": list(s.exit_criteria),
@@ -168,7 +177,11 @@ async def save(
     if before == after:
         return await stage_list(session, current, program.id)
     if template is not None and _structure(before) == _structure(after):
+        retimed: list[TemplateStage] = []
         for stage, new in zip(template.stages, body.stages, strict=True):
+            if stage.expected_days != new.expected_days:
+                retimed.append(stage)
+            stage.expected_days, stage.expected_unit = new.expected_days, new.expected_unit
             stage.task_title, stage.task_due_days = new.task_title, new.task_due_days
             stage.notify = list(new.notify)
             stage.documents_verified = new.documents_verified
@@ -189,6 +202,18 @@ async def save(
             },
             request=request,
         )
+        if retimed:  # running files in a re-timed stage get a new due date
+            files = (
+                await session.scalars(
+                    select(ProcessingFile).where(
+                        ProcessingFile.current_stage_id.in_([s.id for s in retimed]),
+                        ProcessingFile.status.not_in(CLOSED),
+                    )
+                )
+            ).all()
+            for file in files:
+                stage = next(s for s in retimed if s.id == file.current_stage_id)
+                file.stage_due_on = processing_sla.stage_due(file, stage.expected_days)
         await session.commit()
         return await stage_list(session, current, program.id)
     if template is not None and await _files_on(session, template.id) == 0:

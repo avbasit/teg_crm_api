@@ -18,6 +18,7 @@ from app.services import (
     compliance_service,
     meta_service,
     partner_marketing_service,
+    processing_alerts,
     staff_library_service,
 )
 
@@ -35,7 +36,7 @@ def _check(authorization: str | None) -> None:
 
 @router.get("/{job}")
 async def run_job(
-    job: Literal["leads", "spend", "compliance-reminders", "marketing"],
+    job: Literal["leads", "spend", "compliance-reminders", "marketing", "processing-alerts"],
     session: DbSession,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, object]:
@@ -43,8 +44,11 @@ async def run_job(
 
     ``compliance-reminders``: Business Formation renewal / CT / VAT reminders (08:00 Dubai).
     ``marketing``: pick up marketing material (partner and staff) added in Google Drive.
+    ``processing-alerts``: stage overrun, documents, RFE and inactivity alerts (hourly).
     """
     _check(authorization)
+    if job == "processing-alerts":
+        return {"job": job, "results": await processing_alerts.run_job(session)}
     if job == "marketing":
         return {
             "job": job,

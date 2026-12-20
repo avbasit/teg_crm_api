@@ -38,9 +38,11 @@ from app.core.phone import normalise_phone
 from app.models.configuration import Program, ProgramRoute, StaffLocation
 from app.models.identity import RoleMenuPermission, User
 from app.models.leads import Activity, Contact, Lead, Task
+from app.models.organization import Organization
 from app.models.partners import Partner
 from app.models.processing import (
     Applicant,
+    AuthorityQuery,
     AuthorityReference,
     DocumentVersion,
     FileActivity,
@@ -76,17 +78,27 @@ from app.schemas.processing import (
     ProcessingOptions,
     ProgramOption,
     ProgramRef,
+    QueryIn,
+    QueryOut,
+    QueryUpdate,
     ReferenceIn,
     ReferenceOut,
     RouteOption,
     StaffOption,
+    StageClock,
     StageMoveIn,
     StageRef,
     StatusIn,
     TimelineEntry,
 )
 from app.schemas.users import UserRef
-from app.services import partner_tracking_service, processing_checklist, processing_rules
+from app.services import (
+    partner_tracking_service,
+    processing_alerts,
+    processing_checklist,
+    processing_rules,
+    processing_sla,
+)
 from app.services.access import CurrentUser, visible_user_ids
 from app.services.intake_service import now_utc
 from app.services.lead_service import get_lead
@@ -220,6 +232,7 @@ def _stage_ref(stage: TemplateStage | None) -> StageRef | None:
         name=stage.name,
         position=stage.position,
         expected_days=stage.expected_days,
+        expected_unit=stage.expected_unit,  # type: ignore[arg-type]
         client_label=stage.client_label,
     )
 
@@ -228,6 +241,7 @@ def _stage_ref(stage: TemplateStage | None) -> StageRef | None:
 class _Extras:
     partners: dict[uuid.UUID, str]
     leads: dict[uuid.UUID, str]
+    rules: dict[str, int | None]
 
 
 async def _extras(session: AsyncSession, files: list[ProcessingFile]) -> _Extras:
@@ -259,7 +273,19 @@ async def _extras(session: AsyncSession, files: list[ProcessingFile]) -> _Extras
         if lead_ids
         else {}
     )
-    return _Extras(partners=partners, leads=leads)
+    rules: dict[str, int | None] = processing_sla.DEFAULT_RULES
+    if files:
+        org = await session.get(Organization, files[0].organization_id)
+        rules = processing_sla.rules_of(org.settings if org else None)
+    return _Extras(partners=partners, leads=leads, rules=rules)
+
+
+async def list_items(
+    session: AsyncSession, files: list[ProcessingFile], now: datetime
+) -> list[FileListItem]:
+    """Files as list rows (used by At Risk)."""
+    extras = await _extras(session, files)
+    return [FileListItem(**_list_item(f, extras, now)) for f in files]
 
 
 def _list_item(file: ProcessingFile, extras: _Extras, now: datetime) -> dict[str, Any]:
@@ -288,8 +314,10 @@ def _list_item(file: ProcessingFile, extras: _Extras, now: datetime) -> dict[str
         "overdue": bool(
             file.stage_due_on is not None
             and file.status not in CLOSED
+            and file.paused_at is None
             and today > file.stage_due_on
         ),
+        "clock": StageClock(**vars(processing_sla.clock(file, now, extras.rules))),
         "case_manager": _user(file.case_manager),
         "sales_owner": _user(file.sales_owner),
         "partner": NamedRef(
@@ -413,6 +441,7 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
         handover_days=processing_rules.handover_days(file),
         legacy_ref=file.legacy_ref,
         documents=await processing_checklist.file_progress(session, file.id),
+        queries=await _queries(session, file.id, today),
         allowed=FileAllowed(
             edit=_can_edit(current) and file.status not in CLOSED,
             assign=_can_assign(current),
@@ -1257,6 +1286,10 @@ async def set_status(
         raise invalid("reason_required", "Give a reason.")
     now = now_utc()
     file.status = body.status
+    if body.status == "on_hold_client":
+        processing_sla.pause(file, now)  # the stage clock stops while the client holds it
+    elif before == "on_hold_client":
+        processing_sla.resume(file, now)
     if body.status in CLOSED:
         file.closed_at, file.close_reason = now, body.reason
     elif reopening:
@@ -1516,6 +1549,145 @@ async def remove_reference(
     )
     await session.commit()
     return await detail(session, current, file.id)
+
+
+# --- Authority queries (RFEs) --------------------------------------------------------------
+
+
+async def _queries(session: AsyncSession, file_id: uuid.UUID, today: date) -> list[QueryOut]:
+    rows = (
+        await session.scalars(
+            select(AuthorityQuery)
+            .where(AuthorityQuery.file_id == file_id, AuthorityQuery.deleted_at.is_(None))
+            .order_by(AuthorityQuery.received_on.desc(), AuthorityQuery.created_at.desc())
+        )
+    ).all()
+    return [
+        QueryOut(
+            id=q.id,
+            received_on=q.received_on,
+            description=q.description,
+            response_due_on=q.response_due_on,
+            responded_on=q.responded_on,
+            outcome=q.outcome,
+            days_left=(q.response_due_on - today).days
+            if q.response_due_on and q.responded_on is None
+            else None,
+            created_at=q.created_at,
+        )
+        for q in rows
+    ]
+
+
+def _query_meta(query: AuthorityQuery) -> dict[str, Any]:
+    return {
+        "description": query.description[:200],
+        "due": query.response_due_on.isoformat() if query.response_due_on else None,
+    }
+
+
+async def add_query(
+    session: AsyncSession, request: Request, current: CurrentUser, file_id: uuid.UUID, body: QueryIn
+) -> FileDetail:
+    """Log a query (RFE) from the authority; the case manager is alerted straight away."""
+    _require_edit(current)
+    file = await get_file(session, current, file_id)
+    _open_file(file)
+    if body.response_due_on and body.response_due_on < body.received_on:
+        raise invalid("query_due_before_received", "The deadline is before the date received.")
+    query = AuthorityQuery(
+        file_id=file.id,
+        received_on=body.received_on,
+        description=body.description,
+        response_due_on=body.response_due_on,
+        created_by_user_id=current.user.id,
+    )
+    session.add(query)
+    await session.flush()
+    session.add(_activity(file, current, "rfe_logged", meta=_query_meta(query)))
+    _audit_query(session, request, current, file, "rfe_logged", _query_meta(query))
+    await processing_alerts.refresh_file(session, file)
+    await session.commit()
+    return await detail(session, current, file.id)
+
+
+async def update_query(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    query_id: uuid.UUID,
+    body: QueryUpdate,
+) -> FileDetail:
+    """Change a query or record its answer (answering clears its alerts)."""
+    _require_edit(current)
+    query = await session.get(AuthorityQuery, query_id)
+    if query is None or query.deleted_at is not None:
+        raise not_found("Query")
+    file = await get_file(session, current, query.file_id)
+    _open_file(file)
+    given = body.model_dump(exclude_unset=True)
+    changes: dict[str, Any] = {}
+    for key, value in given.items():
+        if key in ("received_on", "description") and value is None:
+            continue
+        before = getattr(query, key)
+        if before != value:
+            changes[key] = [str(before) if before else None, str(value) if value else None]
+            setattr(query, key, value)
+    if query.response_due_on and query.response_due_on < query.received_on:
+        raise invalid("query_due_before_received", "The deadline is before the date received.")
+    if query.responded_on and query.responded_on < query.received_on:
+        raise invalid("query_answered_before_received", "The answer is dated before the query.")
+    if not changes:
+        return await detail(session, current, file.id)
+    answered = "responded_on" in changes and query.responded_on is not None
+    meta = {**_query_meta(query), "outcome": query.outcome} if answered else _query_meta(query)
+    action = "rfe_answered" if answered else "rfe_updated"
+    session.add(_activity(file, current, action, meta=meta))
+    _audit_query(session, request, current, file, action, changes)
+    await session.flush()
+    await processing_alerts.refresh_file(session, file)
+    await session.commit()
+    return await detail(session, current, file.id)
+
+
+async def remove_query(
+    session: AsyncSession, request: Request, current: CurrentUser, query_id: uuid.UUID
+) -> FileDetail:
+    """Remove a query logged by mistake (kept, hidden)."""
+    _require_edit(current)
+    query = await session.get(AuthorityQuery, query_id)
+    if query is None or query.deleted_at is not None:
+        raise not_found("Query")
+    file = await get_file(session, current, query.file_id)
+    _open_file(file)
+    query.deleted_at = now_utc()
+    session.add(_activity(file, current, "rfe_removed", meta=_query_meta(query)))
+    _audit_query(session, request, current, file, "rfe_removed", _query_meta(query))
+    await session.flush()
+    await processing_alerts.refresh_file(session, file)
+    await session.commit()
+    return await detail(session, current, file.id)
+
+
+def _audit_query(
+    session: AsyncSession,
+    request: Request,
+    current: CurrentUser,
+    file: ProcessingFile,
+    action: str,
+    changes: dict[str, Any],
+) -> None:
+    add_audit_log(
+        session,
+        organization_id=current.organization_id,
+        actor_user_id=current.user.id,
+        entity_type="processing_file",
+        entity_id=file.id,
+        action=action,
+        changes=changes,
+        request=request,
+    )
 
 
 async def add_note(
