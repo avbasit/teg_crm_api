@@ -21,6 +21,7 @@ Opening a file, adding an applicant or changing one copies the programme's docum
 checklist onto the file (``processing_checklist``).
 """
 
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -1186,13 +1187,26 @@ async def assign(
 async def _follow_partner(
     session: AsyncSession, current: CurrentUser, file: ProcessingFile, stage: TemplateStage
 ) -> None:
-    """B2B: the partner's client follows the file's stage (forward only)."""
-    if not (stage.partner_milestone and file.lead_id and file.partner_id):
+    """B2B: the partner's client follows the file's stage (forward only).
+
+    A stage mapped to a partner milestone moves the milestone (B3). Otherwise a stage with a
+    client-facing label is shared with the partner as an update (P7). Either way the partner
+    gets one email, unless they switched emails off for that client.
+    """
+    if not (file.lead_id and file.partner_id):
         return
     lead = await session.get(Lead, file.lead_id)
-    if lead is not None and lead.partner_id is not None:
-        await partner_tracking_service.follow_processing_stage(
+    if lead is None or lead.partner_id != file.partner_id:
+        return
+    moved = False
+    if stage.partner_milestone:
+        moved = await partner_tracking_service.follow_processing_stage(
             session, lead, stage.partner_milestone, current.user.id
+        )
+    label = (stage.client_label or "").strip()
+    if not moved and label:
+        await partner_tracking_service.share_stage(
+            session, lead, file.file_number, label, current.user.id
         )
 
 
@@ -1763,19 +1777,55 @@ def _audit_query(
     )
 
 
+MENTION = re.compile(r"(?<![\w.@])@([A-Za-z0-9._-]{3,50})")
+
+
+async def mentioned_users(session: AsyncSession, current: CurrentUser, text: str) -> list[User]:
+    """Active colleagues named as ``@username`` in a note (never the writer)."""
+    names = {m.rstrip(".").lower() for m in MENTION.findall(text)}
+    if not names:
+        return []
+    return list(
+        (
+            await session.scalars(
+                select(User).where(
+                    User.organization_id == current.organization_id,
+                    func.lower(User.username).in_(names),
+                    User.status == "active",
+                    User.id != current.user.id,
+                )
+            )
+        ).all()
+    )
+
+
 async def add_note(
     session: AsyncSession, current: CurrentUser, file_id: uuid.UUID, body: NoteIn
 ) -> TimelineEntry:
-    """A note on the file timeline (anyone who can see the file)."""
+    """A note on the file timeline (anyone who can see the file); ``@username`` rings their bell."""
     file = await get_file(session, current, file_id)
-    entry = _activity(file, current, "note", body=body.body, visibility=body.visibility)
+    mentioned = await mentioned_users(session, current, body.body)
+    meta = (
+        {"by": current.user.full_name, "mentions": [u.full_name for u in mentioned]}
+        if mentioned
+        else {}
+    )
+    entry = _activity(
+        file,
+        current,
+        "note",
+        body=body.body,
+        visibility=body.visibility,
+        meta=meta,
+        notified=[u.id for u in mentioned],
+    )
     session.add(entry)
     await session.commit()
     return TimelineEntry(
         id=entry.id,
         type=entry.type,
         body=entry.body,
-        meta={},
+        meta=meta,
         visibility=entry.visibility,  # type: ignore[arg-type]
         user=UserRef.model_validate(current.user),
         occurred_at=entry.occurred_at,

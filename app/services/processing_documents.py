@@ -279,6 +279,7 @@ def _version_out(version: DocumentVersion) -> DocumentVersionOut:
         mime_type=version.mime_type,
         size_bytes=int(version.size_bytes),
         uploaded_by=UserRef.model_validate(version.uploaded_by) if version.uploaded_by else None,
+        by_partner=version.uploaded_by_partner_user_id is not None,
         uploaded_at=version.uploaded_at,
     )
 

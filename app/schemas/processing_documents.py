@@ -136,6 +136,7 @@ class DocumentVersionOut(BaseModel):
     mime_type: str
     size_bytes: int
     uploaded_by: UserRef | None
+    by_partner: bool = False
     uploaded_at: datetime
 
 

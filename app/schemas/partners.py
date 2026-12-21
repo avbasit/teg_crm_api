@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.common import ApiModel
+from app.schemas.processing_partner import PartnerFile
 
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 PartnerType = Literal["company", "individual"]
@@ -622,6 +623,7 @@ class PartnerClientDetail(BaseModel):
     notify: bool
     timeline: list[SharedEntry]
     requests: list[DocumentRequestOut]
+    files: list[PartnerFile] = []
 
 
 class NotifyIn(BaseModel):

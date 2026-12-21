@@ -298,6 +298,7 @@ class DocumentVersion(UuidPrimaryKeyMixin, Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     md5: Mapped[str | None] = mapped_column(Text)
     uploaded_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    uploaded_by_partner_user_id: Mapped[uuid.UUID | None] = _fk("partner_users.id")
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

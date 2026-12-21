@@ -408,7 +408,22 @@ async def _processing_assignments(
     ]
 
 
+def _notice_tab(activity_type: str) -> str:
+    """The File 360 tab a bell item opens."""
+    if activity_type.startswith("kyc_"):
+        return "?tab=kyc"
+    if activity_type == "note":
+        return "?tab=timeline"
+    if activity_type == "partner_document_uploaded":
+        return "?tab=documents"
+    return ""
+
+
 def _notice_title(activity_type: str, meta: dict[str, Any]) -> str:
+    if activity_type == "note":
+        return f"{meta.get('by') or 'A colleague'} mentioned you"
+    if activity_type == "partner_document_uploaded":
+        return f"Partner uploaded: {meta.get('document') or 'a document'}"
     if activity_type == "task_created":
         return f"New task: {meta.get('task') or 'a file task'}"
     if activity_type == "opened":
@@ -450,8 +465,7 @@ async def _processing_notices(
                 title=_notice_title(activity_type, meta),
                 body=" · ".join(part for part in parts if part),
                 at=at,
-                link=f"/processing/files/{file_id}"
-                + ("?tab=kyc" if activity_type.startswith("kyc_") else ""),
+                link=f"/processing/files/{file_id}" + _notice_tab(activity_type),
             )
         )
     return items

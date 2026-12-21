@@ -21,7 +21,8 @@ from app.schemas.processing_documents import (
     FileDocumentsOut,
     FileDocumentUpdate,
 )
-from app.services import processing_documents
+from app.schemas.processing_partner import StatusUpdateDraft, StatusUpdateIn
+from app.services import processing_documents, processing_partner
 from app.services.processing_service import MENU
 
 router = APIRouter(tags=["processing"], responses={403: {"model": ErrorResponse}})
@@ -224,3 +225,37 @@ async def document_file(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+# --- Send status update (P7) ---------------------------------------------------------------------
+
+
+@router.get(
+    "/processing/files/{file_id}/status-update",
+    response_model=StatusUpdateDraft,
+    responses=ERRORS,
+    dependencies=[VIEW],
+)
+async def status_update_draft(
+    file_id: uuid.UUID, current: CurrentUserDep, session: DbSession
+) -> StatusUpdateDraft:
+    """The message: the client-facing stage and the documents still needed."""
+    return await processing_partner.draft(session, current, file_id)
+
+
+@router.post(
+    "/processing/files/{file_id}/status-update",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    dependencies=[EDIT],
+)
+async def status_update_send(
+    file_id: uuid.UUID,
+    body: StatusUpdateIn,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> Response:
+    """Log an update sent to the client (WhatsApp or email), or email it to the partner."""
+    await processing_partner.send(session, request, current, file_id, body)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

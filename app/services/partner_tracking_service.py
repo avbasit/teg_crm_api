@@ -251,16 +251,17 @@ async def set_milestone(
 
 async def follow_processing_stage(
     session: AsyncSession, lead: Lead, milestone: str, actor_user_id: uuid.UUID
-) -> None:
+) -> bool:
     """A processing file reached a stage mapped to ``milestone``: move the client forward.
 
-    Never moves a client back or out of an outcome; the caller commits.
+    Never moves a client back or out of an outcome; the caller commits. Returns whether
+    the milestone moved (and so the partner was told).
     """
     if lead.partner_id is None or milestone not in STEPS or lead.partner_milestone in OUTCOMES:
-        return
+        return False
     before = lead.partner_milestone
     if before in STEPS and STEPS.index(milestone) <= STEPS.index(before):
-        return
+        return False
     now = _now()
     lead.partner_milestone, lead.partner_milestone_at = milestone, now
     lead.last_activity_at, lead.last_activity_note = now, f"Partner milestone: {LABEL[milestone]}"
@@ -280,6 +281,39 @@ async def follow_processing_stage(
         lead,
         f"Update on {_client_name(lead)}: {LABEL[milestone]}",
         [f"Your client {_client_name(lead)} is now at: {LABEL[milestone]}."],
+    )
+    return True
+
+
+async def share_stage(
+    session: AsyncSession, lead: Lead, file_number: str, stage: str, actor_user_id: uuid.UUID
+) -> None:
+    """P7: the client's file reached a stage with a client-facing label: tell the partner.
+
+    A shared timeline entry, and an email unless they switched emails off for this client.
+    The caller commits.
+    """
+    if lead.partner_id is None:
+        return
+    now = _now()
+    message = f"Application {file_number} is now at: {stage}"
+    session.add(
+        Activity(
+            organization_id=lead.organization_id,
+            lead_id=lead.id,
+            user_id=actor_user_id,
+            type="partner_update_shared",
+            occurred_at=now,
+            notes=message,
+            meta={"via": "processing", "file_number": file_number, "stage": stage},
+            is_shared_with_partner=True,
+        )
+    )
+    await _notify(
+        session,
+        lead,
+        f"Update on {_client_name(lead)}: {stage}",
+        [f"Your client {_client_name(lead)}'s application {file_number} is now at: {stage}."],
     )
 
 
@@ -457,6 +491,9 @@ async def client_detail(
         timeline=[_shared_out(a, staff=False) for a in shared],
         requests=[_request_out(r, documents.get(r.document_id)) for r in requests],
     )
+    from app.services import processing_partner  # noqa: PLC0415 - it imports this module
+
+    out["files"] = await processing_partner.partner_files(session, context.partner_id, lead.id)
     return out
 
 

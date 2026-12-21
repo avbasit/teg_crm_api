@@ -62,6 +62,7 @@ from app.services import (
     partner_service,
     partner_tracking_service,
     processing_commission,
+    processing_partner,
 )
 from app.services.partner_auth_service import PartnerContext
 from app.services.partner_service import UploadTicket
@@ -702,3 +703,42 @@ async def add_bank_details(
     """Once, after activation; afterwards only TEG (a Super Admin) can change them."""
     await partner_bank_service.partner_set(session, request, partner, body.model_dump())
     return ApplicationOut.model_validate(await build_application(session, partner.partner))
+
+
+# --- Files (Processing P7) ----------------------------------------------------------------------
+
+
+@router.post(
+    "/file-documents/{document_id}/upload",
+    response_model=UploadTicketOut,
+    responses=ERRORS,
+    summary="Start uploading a checklist document",
+)
+async def file_document_upload(
+    document_id: uuid.UUID,
+    body: FileStart,
+    request: Request,
+    partner: PartnerDep,
+    session: DbSession,
+) -> UploadTicketOut:
+    """The file goes straight to Google Drive, into the applicant's folder on the file."""
+    ticket = await processing_partner.start_upload(
+        session, request, partner, document_id, body.file_name, body.mime_type, body.size_bytes
+    )
+    return ticket_out(ticket)
+
+
+@router.post(
+    "/file-documents/complete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=ERRORS,
+    summary="Finish uploading a checklist document",
+)
+async def file_document_complete(
+    body: FileComplete, request: Request, partner: PartnerDep, session: DbSession
+) -> Response:
+    """The upload arrives as Received; only TEG verifies it."""
+    await processing_partner.complete_upload(
+        session, request, partner, body.document_id, body.drive_file_id
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
