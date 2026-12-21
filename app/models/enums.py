@@ -15,6 +15,11 @@ AUTH_EVENT_TYPES = (
     "password_reset_completed",
     "account_locked",
     "invite_accepted",
+    "two_factor_failed",
+    "two_factor_succeeded",
+    "two_factor_enabled",
+    "two_factor_reset",
+    "recovery_code_used",
 )
 
 UserStatusType = ENUM(*USER_STATUSES, name="user_status", create_type=False)

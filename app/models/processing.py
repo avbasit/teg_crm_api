@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.pii import EncryptedDate, EncryptedText
 from app.models.base import Base, TimestampMixin, UuidPrimaryKeyMixin
 from app.models.configuration import Program, ProgramRoute, StaffLocation
 from app.models.identity import User
@@ -156,9 +157,12 @@ class Applicant(UuidPrimaryKeyMixin, TimestampMixin, Base):
     contact_id: Mapped[uuid.UUID | None] = _fk("contacts.id")
     full_name: Mapped[str] = mapped_column(Text)
     relationship_: Mapped[str] = mapped_column("relationship", Text)
-    date_of_birth: Mapped[date | None] = mapped_column(Date)
+    date_of_birth: Mapped[date | None] = mapped_column(EncryptedDate)
+    """Encrypted at rest (PR-SEC2)."""
     nationality: Mapped[str | None] = mapped_column(String(2))
-    passport_number: Mapped[str | None] = mapped_column(Text)
+    passport_number: Mapped[str | None] = mapped_column(EncryptedText)
+    """Encrypted at rest; search with ``passport_hash``."""
+    passport_hash: Mapped[str | None] = mapped_column(Text)
     passport_expiry: Mapped[date | None] = mapped_column(Date)
     is_included: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0)

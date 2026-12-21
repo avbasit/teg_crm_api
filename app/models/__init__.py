@@ -29,6 +29,7 @@ from app.models.identity import (
     RoleMenuPermission,
     Team,
     TeamMember,
+    TrustedDevice,
     User,
     UserSession,
 )
@@ -170,6 +171,7 @@ __all__ = [
     "Team",
     "TeamMember",
     "User",
+    "TrustedDevice",
     "UserSession",
     "WebhookEvent",
 ]

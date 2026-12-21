@@ -17,6 +17,7 @@ from app.core.errors import invalid
 from app.dependencies import CurrentUserDep, RequirePermission
 from app.models.leads import Campaign
 from app.repositories import lead_repository
+from app.repositories.audit_repository import log_export
 from app.repositories.lead_repository import LeadFilters, SortKey
 from app.schemas.common import ErrorResponse, Page
 from app.schemas.leads import (
@@ -135,6 +136,7 @@ async def export_leads(
     current: CurrentUserDep,
     session: DbSession,
     filters: Filters,
+    request: Request,
     sort: SortKey = "created_at",
     order: Literal["asc", "desc"] = "desc",
 ) -> Response:
@@ -155,6 +157,14 @@ async def export_leads(
             "export_too_large",
             f"{total:,} leads match. Narrow the filters to {EXPORT_LIMIT:,} or fewer to export.",
         )
+    await log_export(
+        session,
+        request,
+        organization_id=current.organization_id,
+        actor_user_id=current.user.id,
+        what="leads",
+        details={"rows": total},
+    )
     stamp = lead_service.now_utc().strftime("%Y-%m-%d")
     return Response(
         content=lead_service.leads_csv(leads),

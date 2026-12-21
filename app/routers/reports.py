@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 
 from app.core.database import DbSession
@@ -17,6 +17,7 @@ from app.core.errors import forbidden, invalid
 from app.core.viewer_time import timezone_for
 from app.dependencies import CurrentUserDep, RequirePermission
 from app.models.organization import Organization
+from app.repositories.audit_repository import log_export
 from app.schemas.common import ErrorResponse
 from app.schemas.reports import (
     MarketingReport,
@@ -25,6 +26,7 @@ from app.schemas.reports import (
     ReportFilterOptions,
 )
 from app.services import marketing_service, report_service
+from app.services.access import CurrentUser
 from app.services.lead_service import now_utc
 from app.services.report_service import PIPELINE, PRODUCTIVITY, ReportFilters
 
@@ -68,7 +70,23 @@ async def report_filters(
 Filters = Annotated[ReportFilters, Depends(report_filters)]
 
 
-def _csv(text: str, name: str, filters: ReportFilters) -> Response:
+async def _csv(
+    text: str,
+    name: str,
+    filters: ReportFilters,
+    *,
+    session: DbSession,
+    request: Request,
+    current: CurrentUser,
+) -> Response:
+    await log_export(
+        session,
+        request,
+        organization_id=current.organization_id,
+        actor_user_id=current.user.id,
+        what=f"report:{name}",
+        details={"from": str(filters.date_from), "to": str(filters.date_to)},
+    )
     filename = f"teg-{name}-{filters.date_from}-to-{filters.date_to}.csv"
     return Response(
         content=text,
@@ -108,11 +126,18 @@ async def pipeline(current: CurrentUserDep, session: DbSession, filters: Filters
     dependencies=[RequirePermission(PIPELINE, "export")],
 )
 async def export_pipeline(
-    current: CurrentUserDep, session: DbSession, filters: Filters
+    current: CurrentUserDep, session: DbSession, filters: Filters, request: Request
 ) -> Response:
     """The agent leaderboard as CSV (opens in Excel)."""
     report = await report_service.pipeline(session, current, filters)
-    return _csv(report_service.leaderboard_csv(report), "leaderboard", filters)
+    return await _csv(
+        report_service.leaderboard_csv(report),
+        "leaderboard",
+        filters,
+        session=session,
+        request=request,
+        current=current,
+    )
 
 
 @router.get(
@@ -135,11 +160,18 @@ async def productivity(
     dependencies=[RequirePermission(PRODUCTIVITY, "export")],
 )
 async def export_productivity(
-    current: CurrentUserDep, session: DbSession, filters: Filters
+    current: CurrentUserDep, session: DbSession, filters: Filters, request: Request
 ) -> Response:
     """The per-person productivity table as CSV (opens in Excel)."""
     report = await report_service.productivity(session, current, filters)
-    return _csv(report_service.productivity_csv(report), "productivity", filters)
+    return await _csv(
+        report_service.productivity_csv(report),
+        "productivity",
+        filters,
+        session=session,
+        request=request,
+        current=current,
+    )
 
 
 @router.get(
@@ -162,8 +194,15 @@ async def marketing(
     dependencies=[RequirePermission(MARKETING, "export")],
 )
 async def export_marketing(
-    current: CurrentUserDep, session: DbSession, filters: Filters
+    current: CurrentUserDep, session: DbSession, filters: Filters, request: Request
 ) -> Response:
     """The Campaign › Ad set › Ad drill-down as CSV."""
     report = await marketing_service.marketing(session, current, filters)
-    return _csv(marketing_service.marketing_csv(report), "marketing", filters)
+    return await _csv(
+        marketing_service.marketing_csv(report),
+        "marketing",
+        filters,
+        session=session,
+        request=request,
+        current=current,
+    )

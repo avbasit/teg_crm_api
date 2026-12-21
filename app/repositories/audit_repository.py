@@ -107,3 +107,26 @@ async def list_audit_logs(
         query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).offset(offset)
     )
     return list(rows), total
+
+
+async def log_export(
+    session: AsyncSession,
+    request: Request,
+    *,
+    organization_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    what: str,
+    details: dict[str, Any],
+) -> None:
+    """Record a download of data (PR-SEC4) and commit it straight away."""
+    add_audit_log(
+        session,
+        organization_id=organization_id,
+        actor_user_id=actor_user_id,
+        entity_type="export",
+        entity_id=what,
+        action="exported",
+        changes=details,
+        request=request,
+    )
+    await session.commit()

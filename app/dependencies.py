@@ -13,7 +13,7 @@ from fastapi import Depends, Request
 from app.core.config import get_settings
 from app.core.database import DbSession
 from app.core.errors import AppError, forbidden
-from app.services import auth_service, partner_auth_service
+from app.services import auth_service, partner_auth_service, two_factor
 from app.services.access import Action, CurrentUser
 from app.services.partner_auth_service import PartnerContext
 
@@ -36,10 +36,13 @@ async def get_session_user(request: Request, session: DbSession) -> CurrentUser:
 
 async def get_current_user(
     current: Annotated[CurrentUser, Depends(get_session_user)],
+    session: DbSession,
 ) -> CurrentUser:
-    """The signed-in user, blocked until a forced password change is done."""
+    """The signed-in user, blocked until a forced password change and 2FA set-up are done."""
     if current.user.must_change_password:
         raise PASSWORD_CHANGE_REQUIRED
+    if await two_factor.setup_required(session, current.user):
+        raise two_factor.SETUP_REQUIRED
     return current
 
 

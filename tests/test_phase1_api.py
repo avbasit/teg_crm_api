@@ -387,6 +387,7 @@ ADMIN_SETTINGS = [
     "settings.fee_templates",  # Processing P5 (21 Dec 2026)
     "settings.exchange_rates",
     "settings.consent",  # Processing P6 (21 Dec 2026)
+    "settings.security",  # P6 part 2: two-step sign-in
 ]
 # B2B Partners (7-8 Dec 2026)
 B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates", "b2b.marketing"]

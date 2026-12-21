@@ -19,6 +19,7 @@ from app.services import (
     compliance_service,
     meta_service,
     partner_marketing_service,
+    pii_backfill,
     processing_alerts,
     processing_money,
     staff_library_service,
@@ -54,7 +55,8 @@ async def run_job(
 
     ``compliance-reminders``: Business Formation renewal / CT / VAT reminders (08:00 Dubai).
     ``marketing``: pick up marketing material (partner and staff) added in Google Drive.
-    ``processing-alerts``: stage overrun, documents, RFE and inactivity alerts (hourly).
+    ``processing-alerts``: stage overrun, documents, RFE and inactivity alerts (hourly);
+    also encrypts passport numbers and dates of birth written before encryption.
     ``push``: phone notifications for new leads, task reminders and notices (every 5 min).
     ``fx-rates``: today's exchange rates to AED (daily).
     """
@@ -64,7 +66,11 @@ async def run_job(
     if job == "push":
         return {"job": job, "results": await bell_push.run_job(session)}
     if job == "processing-alerts":
-        return {"job": job, "results": await processing_alerts.run_job(session)}
+        return {
+            "job": job,
+            "results": await processing_alerts.run_job(session),
+            "encryption": await pii_backfill.run(session),
+        }
     if job == "marketing":
         return {
             "job": job,

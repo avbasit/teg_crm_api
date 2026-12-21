@@ -4,10 +4,20 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, FetchedValue, ForeignKey, Integer, SmallInteger, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    FetchedValue,
+    ForeignKey,
+    Integer,
+    SmallInteger,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, CITEXT, INET, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.pii import EncryptedText
 from app.models.base import Base, TimestampMixin, UuidPrimaryKeyMixin
 from app.models.configuration import StaffLocation
 from app.models.enums import DataScopeType, TeamMemberRoleType, UserStatusType
@@ -98,6 +108,12 @@ class User(UuidPrimaryKeyMixin, TimestampMixin, Base):
     notification_state: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     alert_email: Mapped[bool] = mapped_column(Boolean, default=False)
     push_muted: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    totp_secret: Mapped[str | None] = mapped_column(EncryptedText)
+    """Authenticator app secret (encrypted); None while two-step sign-in isn't set up."""
+    totp_pending_secret: Mapped[str | None] = mapped_column(EncryptedText)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    recovery_code_hashes: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
 
     second_role_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("roles.id")
@@ -158,6 +174,22 @@ class TeamMember(TimestampMixin, Base):
 
     team: Mapped[Team] = relationship(back_populates="members")
     user: Mapped[User] = relationship(lazy="joined")
+
+
+class TrustedDevice(UuidPrimaryKeyMixin, Base):
+    """A browser trusted for 30 days: no code at sign-in (only the cookie's hash is stored)."""
+
+    __tablename__ = "user_trusted_devices"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    token_hash: Mapped[str] = mapped_column(Text)
+    user_agent: Mapped[str | None] = mapped_column(Text)
+    ip_address: Mapped[str | None] = mapped_column(INET)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class UserSession(UuidPrimaryKeyMixin, TimestampMixin, Base):

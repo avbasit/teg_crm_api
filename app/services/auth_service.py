@@ -20,6 +20,7 @@ from app.core.security import (
 from app.models.identity import User, UserSession
 from app.repositories import identity_repository
 from app.repositories.audit_repository import add_audit_log, add_auth_event, diff
+from app.services import two_factor
 from app.services.access import CurrentUser, load_user_rights
 
 INVALID_CREDENTIALS = AppError(
@@ -38,7 +39,11 @@ def _now() -> datetime:
 
 
 async def login(
-    session: AsyncSession, request: Request, username: str, password: str
+    session: AsyncSession,
+    request: Request,
+    username: str,
+    password: str,
+    trusted_token: str | None = None,
 ) -> tuple[CurrentUser, str]:
     """Check credentials and open a session.
 
@@ -48,8 +53,98 @@ async def login(
 
     Raises:
         AppError: 401 bad credentials, 423 locked, 403 account not active.
+        two_factor.CodeRequired: the password is right; the authenticator code comes next
+            (unless this browser is trusted for the user).
     """
+    user = await check_password(session, request, username, password)
+    if user.totp_enabled_at and not await two_factor.use_trusted_device(
+        session, user, trusted_token
+    ):
+        user.failed_login_count = 0
+        await session.commit()
+        raise two_factor.CodeRequired(two_factor.challenge_for(user))
+    return await open_session(session, request, user)
+
+
+CHALLENGE_EXPIRED = AppError(
+    401, "challenge_expired", "Your sign-in timed out. Enter your username and password again."
+)
+
+
+async def login_with_code(
+    session: AsyncSession, request: Request, challenge: str | None, code: str, trust: bool
+) -> tuple[CurrentUser, str, str | None]:
+    """Second step: the authenticator (or recovery) code after the password.
+
+    Returns:
+        The signed-in user, the session token and, if asked, a trusted-device token.
+
+    Raises:
+        AppError: 401 timed out or wrong code (counts towards the lock), 423 locked.
+    """
+    user_id = two_factor.read_challenge(challenge)
+    user = await session.get(User, user_id, populate_existing=True) if user_id else None
+    if user is None or user.status not in SIGN_IN_STATUSES or not user.totp_enabled_at:
+        raise CHALLENGE_EXPIRED
+    now = _now()
+    check_locked(user, now)
+    kind = two_factor.check_code(user, code, now)
+    if kind is None:
+        add_auth_event(
+            session,
+            event_type="two_factor_failed",
+            request=request,
+            organization_id=user.organization_id,
+            user_id=user.id,
+            meta={"failed_count": user.failed_login_count + 1},
+        )
+        count_failure(session, request, user, now)
+        await session.commit()
+        raise two_factor.WRONG_CODE
+    add_auth_event(
+        session,
+        event_type="recovery_code_used" if kind == "recovery" else "two_factor_succeeded",
+        request=request,
+        organization_id=user.organization_id,
+        user_id=user.id,
+        meta={"codes_left": len(user.recovery_code_hashes)} if kind == "recovery" else None,
+    )
+    trusted = two_factor.trust_device(session, request, user) if trust else None
+    current, token = await open_session(session, request, user)
+    return current, token, trusted
+
+
+def check_locked(user: User, now: datetime) -> None:
+    """Refuse a locked account (423)."""
+    if user.locked_until and user.locked_until > now:
+        minutes = max(1, int((user.locked_until - now).total_seconds() // 60) + 1)
+        raise AppError(
+            423, "account_locked", f"Too many failed attempts. Try again in {minutes} minute(s)."
+        )
+
+
+def count_failure(session: AsyncSession, request: Request, user: User, now: datetime) -> None:
+    """One more failed attempt; lock the account after too many."""
     settings = get_settings()
+    user.failed_login_count += 1
+    if user.failed_login_count >= settings.login_max_failures:
+        user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
+        user.failed_login_count = 0
+        add_auth_event(
+            session,
+            event_type="account_locked",
+            request=request,
+            organization_id=user.organization_id,
+            user_id=user.id,
+            meta={"minutes": settings.login_lockout_minutes},
+        )
+
+
+async def check_password(
+    session: AsyncSession, request: Request, username: str, password: str
+) -> User:
+    """The user, if the username and password match and the account may sign in."""
+    now = _now()
     now = _now()
     user = await identity_repository.get_user_by_username(session, username)
 
@@ -61,15 +156,9 @@ async def login(
         await session.commit()
         raise INVALID_CREDENTIALS
 
-    if user.locked_until and user.locked_until > now:
-        minutes = max(1, int((user.locked_until - now).total_seconds() // 60) + 1)
-        raise AppError(
-            423, "account_locked", f"Too many failed attempts. Try again in {minutes} minute(s)."
-        )
+    check_locked(user, now)
 
     if not verify_password(password, user.password_hash):
-        user.failed_login_count += 1
-        meta = {"failed_count": user.failed_login_count}
         add_auth_event(
             session,
             event_type="login_failed",
@@ -77,19 +166,9 @@ async def login(
             organization_id=user.organization_id,
             user_id=user.id,
             username_attempted=username,
-            meta=meta,
+            meta={"failed_count": user.failed_login_count + 1},
         )
-        if user.failed_login_count >= settings.login_max_failures:
-            user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
-            user.failed_login_count = 0
-            add_auth_event(
-                session,
-                event_type="account_locked",
-                request=request,
-                organization_id=user.organization_id,
-                user_id=user.id,
-                meta={"minutes": settings.login_lockout_minutes},
-            )
+        count_failure(session, request, user, now)
         await session.commit()
         raise INVALID_CREDENTIALS
 
@@ -100,13 +179,21 @@ async def login(
             "account_inactive",
             "This account is not active. Please contact a TEG CRM administrator.",
         )
+    if user.password_hash and needs_rehash(user.password_hash):
+        user.password_hash = hash_password(password)
+    return user
 
+
+async def open_session(
+    session: AsyncSession, request: Request, user: User
+) -> tuple[CurrentUser, str]:
+    """Open a session for a user who has passed every check; returns it and the raw token."""
+    settings = get_settings()
+    now = _now()
     user.failed_login_count = 0
     user.locked_until = None
     user.last_login_at = now
     user.last_active_at = now
-    if user.password_hash and needs_rehash(user.password_hash):
-        user.password_hash = hash_password(password)
 
     token = new_token()
     user_session = UserSession(

@@ -32,6 +32,7 @@ from sqlalchemy import Select, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import pii
 from app.core.dates import add_months
 from app.core.errors import conflict, forbidden, invalid, not_found
 from app.core.phone import normalise_phone
@@ -106,6 +107,7 @@ from app.services.stage_template_service import current_template
 
 MENU = "processing.files"
 KYC_MENU = "processing.kyc"
+SENSITIVE = ("passport_number", "date_of_birth")
 HEAD_OFFICE_TZ = ZoneInfo("Asia/Dubai")
 CATEGORY_CODES = {
     "cbi": "CBI",
@@ -536,9 +538,18 @@ async def list_files(
         )
     if filters.search:
         term = f"%{filters.search.strip()}%"
-        query = query.where(
-            or_(ProcessingFile.file_number.ilike(term), ProcessingFile.client_name.ilike(term))
-        )
+        conditions = [
+            ProcessingFile.file_number.ilike(term),
+            ProcessingFile.client_name.ilike(term),
+        ]
+        passport = pii.passport_hash(filters.search)
+        if passport and any(c.isdigit() for c in filters.search):  # a passport number: exact
+            conditions.append(
+                exists().where(
+                    Applicant.file_id == ProcessingFile.id, Applicant.passport_hash == passport
+                )
+            )
+        query = query.where(or_(*conditions))
     total = int(await session.scalar(select(func.count()).select_from(query.subquery())) or 0)
     files = list(
         (
@@ -1407,6 +1418,7 @@ async def add_applicant(
         date_of_birth=body.date_of_birth,
         nationality=body.nationality,
         passport_number=body.passport_number,
+        passport_hash=pii.passport_hash(body.passport_number),
         passport_expiry=body.passport_expiry,
         is_included=body.is_included,
         sort_order=count,
@@ -1473,8 +1485,13 @@ async def update_applicant(
     changes: dict[str, list[Any]] = {}
     for key, value in fields.items():
         if getattr(applicant, key) != value:
-            changes[key.rstrip("_")] = [getattr(applicant, key), value]
+            masked = key in SENSITIVE  # encrypted at rest: never copied into the audit log
+            changes[key.rstrip("_")] = (
+                ["(hidden)", "(changed)"] if masked else [getattr(applicant, key), value]
+            )
             setattr(applicant, key, value)
+    if "passport_number" in changes:
+        applicant.passport_hash = pii.passport_hash(applicant.passport_number)
     if changes:
         session.add(
             _activity(

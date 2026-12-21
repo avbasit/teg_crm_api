@@ -4,6 +4,7 @@ from dataclasses import asdict
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request, Response, status
+from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.core.database import DbSession
@@ -11,15 +12,19 @@ from app.dependencies import CurrentUserDep, SessionUserDep
 from app.repositories import identity_repository
 from app.schemas.auth import (
     ChangePasswordRequest,
+    CodeIn,
+    LoginCodeRequest,
     LoginRequest,
     MenuItem,
     MenuRightsOut,
     MeResponse,
     MeUser,
     ProfileUpdate,
+    RecoveryCodes,
+    TwoFactorSetup,
 )
 from app.schemas.common import ErrorResponse
-from app.services import auth_service
+from app.services import auth_service, two_factor
 from app.services.access import CurrentUser, build_menu_tree
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -93,22 +98,134 @@ async def _me(session: DbSession, current: CurrentUser) -> MeResponse:
             key: MenuRightsOut(**asdict(rights)) for key, rights in current.rights.items()
         },
         menus=[MenuItem.model_validate(item) for item in build_menu_tree(menus, current)],
+        two_factor=await two_factor.status_of(session, current.user),
+    )
+
+
+def _set_short_cookie(response: Response, name: str, value: str, max_age: int) -> None:
+    response.set_cookie(
+        name,
+        value,
+        max_age=max_age,
+        httponly=True,
+        secure=get_settings().secure_cookies,
+        samesite="lax",
+        path="/",
+    )
+
+
+def _drop_cookie(response: Response, name: str) -> None:
+    response.delete_cookie(
+        name, path="/", httponly=True, secure=get_settings().secure_cookies, samesite="lax"
     )
 
 
 @router.post("/login", response_model=MeResponse, responses=ERRORS, summary="Sign in")
 async def login(
     body: LoginRequest, request: Request, response: Response, session: DbSession
-) -> MeResponse:
+) -> MeResponse | JSONResponse:
     """Check username and password, then set the session cookie.
 
     After 5 wrong passwords the account locks for 15 minutes (423). If
     `user.must_change_password` is true, the app must show the change-password
     screen: every other endpoint answers 403 `password_change_required` until then.
+
+    With two-step sign-in on (and this browser not trusted) it answers 401
+    `two_factor_required` and sets a 10-minute cookie: send the code to `/auth/login/code`.
     """
-    current, token = await auth_service.login(session, request, body.username, body.password)
+    try:
+        current, token = await auth_service.login(
+            session,
+            request,
+            body.username,
+            body.password,
+            request.cookies.get(two_factor.TRUST_COOKIE),
+        )
+    except two_factor.CodeRequired as needed:
+        answer = JSONResponse(
+            status_code=401,
+            content={
+                "detail": "Enter the 6-digit code from your authenticator app.",
+                "code": "two_factor_required",
+            },
+        )
+        _set_short_cookie(
+            answer, two_factor.CHALLENGE_COOKIE, needed.challenge, two_factor.CHALLENGE_SECONDS
+        )
+        return answer
     _set_session_cookie(response, token, request)
     return await _me(session, current)
+
+
+@router.post(
+    "/login/code", response_model=MeResponse, responses=ERRORS, summary="Sign in: the code"
+)
+async def login_code(
+    body: LoginCodeRequest, request: Request, response: Response, session: DbSession
+) -> MeResponse:
+    """The second step: a code from the authenticator app, or a one-time recovery code.
+
+    Wrong codes count towards the same 5-attempt lock as passwords. `trust_device` skips
+    the code on this browser for 30 days.
+    """
+    current, token, trusted = await auth_service.login_with_code(
+        session,
+        request,
+        request.cookies.get(two_factor.CHALLENGE_COOKIE),
+        body.code,
+        body.trust_device,
+    )
+    _set_session_cookie(response, token, request)
+    _drop_cookie(response, two_factor.CHALLENGE_COOKIE)
+    if trusted:
+        _set_short_cookie(
+            response, two_factor.TRUST_COOKIE, trusted, two_factor.TRUST_DAYS * 24 * 3600
+        )
+    return await _me(session, current)
+
+
+@router.post(
+    "/2fa/setup", response_model=TwoFactorSetup, responses=ERRORS, summary="Start 2FA set-up"
+)
+async def two_factor_setup(session: DbSession, current: SessionUserDep) -> TwoFactorSetup:
+    """A new authenticator secret and its QR code (nothing changes until a code is entered)."""
+    return await two_factor.start_setup(session, current)
+
+
+@router.post("/2fa/enable", response_model=RecoveryCodes, responses=ERRORS, summary="Switch 2FA on")
+async def two_factor_enable(
+    body: CodeIn, request: Request, session: DbSession, current: SessionUserDep
+) -> RecoveryCodes:
+    """Check a code from the scanned secret, switch it on and return 10 recovery codes (once)."""
+    return await two_factor.enable(session, request, current, body.code)
+
+
+@router.post(
+    "/2fa/recovery-codes",
+    response_model=RecoveryCodes,
+    responses=ERRORS,
+    summary="New recovery codes",
+)
+async def two_factor_codes(
+    body: CodeIn, request: Request, session: DbSession, current: SessionUserDep
+) -> RecoveryCodes:
+    """Replace the recovery codes (the old ones stop working); needs a code from the app."""
+    return await two_factor.new_codes(session, request, current, body.code)
+
+
+@router.post(
+    "/2fa/forget-devices",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Forget trusted devices",
+)
+async def two_factor_forget(
+    request: Request, response: Response, session: DbSession, current: SessionUserDep
+) -> Response:
+    """Ask for the code again on every browser at the next sign-in."""
+    await two_factor.forget_devices(session, request, current)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    _drop_cookie(response, two_factor.TRUST_COOKIE)
+    return response
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Sign out")
