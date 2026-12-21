@@ -105,6 +105,7 @@ from app.services.lead_service import get_lead
 from app.services.stage_template_service import current_template
 
 MENU = "processing.files"
+KYC_MENU = "processing.kyc"
 HEAD_OFFICE_TZ = ZoneInfo("Asia/Dubai")
 CATEGORY_CODES = {
     "cbi": "CBI",
@@ -334,13 +335,36 @@ def _list_item(file: ProcessingFile, extras: _Extras, now: datetime) -> dict[str
     }
 
 
+def _can_hold(current: CurrentUser) -> bool:
+    """Put a file on compliance hold or release it (``processing.kyc`` edit, P6)."""
+    return current.can(KYC_MENU, "edit")
+
+
 def allowed_statuses(current: CurrentUser, file: ProcessingFile) -> list[str]:
-    """Statuses the caller may move the file to now."""
-    if not _can_edit(current):
-        return []
+    """Statuses the caller may move the file to now.
+
+    Only Compliance (``processing.kyc`` edit) puts a file on compliance hold or releases it,
+    and they may do that without the right to edit files.
+    """
     options = TRANSITIONS.get(file.status, ())
+    hold = _can_hold(current)
+    if not _can_edit(current):
+        if not hold:
+            return []
+        return [
+            s
+            for s in options
+            if s == "on_hold_compliance" or (file.status == "on_hold_compliance" and s == "active")
+        ]
     if not _can_assign(current):  # closing and reopening: Head of Processing and up
         options = tuple(s for s in options if s not in CLOSED and file.status not in CLOSED)
+    if not hold:
+        options = tuple(
+            s
+            for s in options
+            if s != "on_hold_compliance"
+            and not (file.status == "on_hold_compliance" and s == "active")
+        )
     return list(options)
 
 
@@ -365,7 +389,7 @@ def _applicant_out(applicant: Applicant, file: ProcessingFile, today: date) -> A
 
 async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID) -> FileDetail:
     """File 360: summary, stages, applicants, references and what the caller may do."""
-    from app.services import processing_money  # noqa: PLC0415 - it imports this module
+    from app.services import processing_kyc, processing_money  # noqa: PLC0415 - they import this
 
     file = await get_file(session, current, file_id)
     now = now_utc()
@@ -445,6 +469,7 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
         documents=await processing_checklist.file_progress(session, file.id),
         queries=await _queries(session, file.id, today),
         payment_gates=await processing_money.gates_waiting(session, file),
+        kyc=await processing_kyc.summary(session, file, list(applicants)),
         allowed=FileAllowed(
             edit=_can_edit(current) and file.status not in CLOSED,
             assign=_can_assign(current),
@@ -452,6 +477,7 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
             override_payments=processing_money.can_override_payments(current),
             verify=can_verify_documents(current, file),
             statuses=allowed_statuses(current, file),  # type: ignore[arg-type]
+            kyc=current.can(KYC_MENU, "view"),
         ),
     )
 
@@ -1288,7 +1314,10 @@ async def set_status(
     body: StatusIn,
 ) -> FileDetail:
     """Change the file's status (closing and reopening: Head of Processing and up)."""
-    _require_edit(current)
+    from app.services import processing_kyc  # noqa: PLC0415 - it imports this module
+
+    if not (_can_edit(current) or _can_hold(current)):
+        raise forbidden("You can view this file but not change it.")
     file = await get_file(session, current, file_id)
     before = file.status
     if body.status == before:
@@ -1299,7 +1328,15 @@ async def set_status(
             "status_not_allowed", f"From {STATUS_LABEL[before]} the file can go to: {options}."
         )
     if body.status not in allowed_statuses(current, file):
+        if "on_hold_compliance" in (body.status, before):
+            raise forbidden("Only Compliance puts a file on compliance hold or releases it.")
+        if not _can_edit(current):
+            raise forbidden("You can view this file but not change it.")
         raise forbidden("Only a Head of Processing (or above) closes or reopens a file.")
+    if body.status == "submitted":
+        blockers = await processing_kyc.gate(session, file)
+        if blockers:
+            raise invalid("kyc_gate", "KYC isn't approved yet. " + "; ".join(blockers) + ".")
     reopening = before in CLOSED
     if (body.status in NEEDS_REASON or reopening) and not body.reason:
         raise invalid("reason_required", "Give a reason.")

@@ -413,6 +413,13 @@ def _notice_title(activity_type: str, meta: dict[str, Any]) -> str:
         return f"New task: {meta.get('task') or 'a file task'}"
     if activity_type == "opened":
         return f"New file at {meta.get('stage') or 'its first stage'}"
+    who = meta.get("applicant") or "an applicant"
+    if activity_type == "kyc_submitted":
+        return f"KYC to approve: {who}"
+    if activity_type == "kyc_director":
+        return f"High-risk applicant to approve: {who}"
+    if activity_type == "kyc_returned":
+        return f"KYC returned to you: {who}"
     return f"File moved to {meta.get('to') or 'a new stage'}"
 
 
@@ -443,7 +450,8 @@ async def _processing_notices(
                 title=_notice_title(activity_type, meta),
                 body=" · ".join(part for part in parts if part),
                 at=at,
-                link=f"/processing/files/{file_id}",
+                link=f"/processing/files/{file_id}"
+                + ("?tab=kyc" if activity_type.startswith("kyc_") else ""),
             )
         )
     return items

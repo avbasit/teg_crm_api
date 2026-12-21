@@ -252,7 +252,7 @@ async def move_stage(
     "/processing/files/{file_id}/status",
     response_model=FileDetail,
     responses=ERRORS,
-    dependencies=[EDIT],
+    dependencies=[VIEW],  # Compliance holds files without edit rights (P6)
 )
 async def set_status(
     file_id: uuid.UUID,

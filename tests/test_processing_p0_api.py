@@ -104,7 +104,8 @@ async def test_processing_roles_start_with_agent_rights(client, make_user, db_se
                 "WHERE r.key = ANY(:keys) AND p.menu_key NOT LIKE 'processing%' "
                 "AND p.menu_key NOT IN ('settings.processing_stages', "
                 "'settings.document_checklists', 'settings.processing_alerts', "
-                "'settings.fee_templates', 'settings.exchange_rates') GROUP BY r.key"
+                "'settings.fee_templates', 'settings.exchange_rates', 'settings.consent') "
+                "GROUP BY r.key"
             ),
             {"keys": [*PROCESSING_ROLES, "agent"]},
         )

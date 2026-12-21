@@ -1,4 +1,4 @@
-"""Processing & Tracking: stage lists, processing files and what hangs off them (0029-0034)."""
+"""Processing & Tracking: stage lists, processing files and what hangs off them (0029-0035)."""
 
 import uuid
 from datetime import date, datetime
@@ -438,3 +438,73 @@ class FxRate(Base):
     source: Mapped[str] = mapped_column(Text)
     set_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class KycRecord(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """KYC/AML record of one applicant (PR-K1): checks, source of funds, risk, approvals."""
+
+    __tablename__ = "kyc_records"
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id")
+    file_id: Mapped[uuid.UUID] = _fk("processing_files.id", ondelete="CASCADE")
+    applicant_id: Mapped[uuid.UUID] = _fk("applicants.id", ondelete="CASCADE")
+    pep: Mapped[str | None] = mapped_column(Text)
+    pep_notes: Mapped[str | None] = mapped_column(Text)
+    sanctions: Mapped[str | None] = mapped_column(Text)
+    sanctions_notes: Mapped[str | None] = mapped_column(Text)
+    adverse_media: Mapped[str | None] = mapped_column(Text)
+    adverse_media_notes: Mapped[str | None] = mapped_column(Text)
+    screened_with: Mapped[str | None] = mapped_column(Text)
+    source_of_funds: Mapped[str | None] = mapped_column(Text)
+    source_of_wealth: Mapped[str | None] = mapped_column(Text)
+    risk_rating: Mapped[str | None] = mapped_column(Text)
+    risk_notes: Mapped[str | None] = mapped_column(Text)
+    checked_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    checked_on: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(Text, default="open")
+    submitted_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    director_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    director_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    returned_reason: Mapped[str | None] = mapped_column(Text)
+    returned_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    drive_folder_id: Mapped[str | None] = mapped_column(Text)
+
+
+class KycEvidence(UuidPrimaryKeyMixin, Base):
+    """A screenshot or report behind a KYC record (the file itself is in Google Drive)."""
+
+    __tablename__ = "kyc_evidence"
+
+    record_id: Mapped[uuid.UUID] = _fk("kyc_records.id", ondelete="CASCADE")
+    status: Mapped[str] = mapped_column(Text, default="pending")
+    drive_folder_id: Mapped[str] = mapped_column(Text)
+    drive_file_id: Mapped[str | None] = mapped_column(Text)
+    file_name: Mapped[str] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    md5: Mapped[str | None] = mapped_column(Text)
+    uploaded_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    uploaded_by: Mapped[User | None] = relationship(lazy="joined")
+
+
+class ConsentForm(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """A version of the client consent form (a draft until published)."""
+
+    __tablename__ = "consent_forms"
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id")
+    version: Mapped[int] = mapped_column(SmallInteger)
+    title: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")

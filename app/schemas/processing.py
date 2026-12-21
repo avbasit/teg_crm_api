@@ -308,6 +308,37 @@ class FileAllowed(BaseModel):
     """Mark documents verified or needing correction (case manager and support staff on
     their files, Head of Processing and up on all)."""
     statuses: list[FileStatus]
+    kyc: bool = False
+    """See the KYC tab (``processing.kyc`` view)."""
+
+
+ConsentMethod = Literal["signed_form", "email", "portal", "other"]
+
+
+class ConsentOut(BaseModel):
+    """The client's recorded consent (PR-DP2)."""
+
+    on: date
+    version: int
+    method: ConsentMethod
+    notes: str | None
+    recorded_by: UserRef | None
+    recorded_at: datetime | None
+
+
+class KycSummary(BaseModel):
+    """KYC progress on a file (counts only; the records are on the KYC tab)."""
+
+    required: int
+    """Adult applicants included on the file: each needs an approved KYC record."""
+    approved: int
+    waiting: int
+    """With the Compliance Officer or a Super Admin."""
+    blockers: list[str]
+    """What stops the file going to Submitted."""
+    consent: ConsentOut | None
+    consent_form_version: int | None
+    """The newest published consent form (None while there is only a draft)."""
 
 
 class DocumentProgress(BaseModel):
@@ -340,6 +371,7 @@ class FileDetail(FileListItem):
     queries: list[QueryOut]
     payment_gates: list[PaymentGate]
     """Stages waiting for payments (labels only; amounts are on the Payments tab)."""
+    kyc: KycSummary
     allowed: FileAllowed
 
 
