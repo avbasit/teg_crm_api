@@ -70,6 +70,7 @@ from app.services.processing_service import (
     _open_file,
     _scoped,
     get_file,
+    not_archived,
 )
 from app.services.processing_service import MENU as FILES
 
@@ -856,7 +857,8 @@ async def download(
 ) -> processing_documents.Part:
     """A part of an evidence file (header ``X-Parts`` says how many there are)."""
     _require(can_view(current), "You can't see KYC records.")
-    evidence, *_ = await _evidence_row(session, current, evidence_id)
+    evidence, _record, file, _applicant = await _evidence_row(session, current, evidence_id)
+    not_archived(file)
     if evidence.status != "active" or not evidence.drive_file_id:
         raise not_found("Evidence")
     size = int(evidence.size_bytes)
@@ -1028,6 +1030,7 @@ async def pack(
     """What goes into the file's compliance pack (PR-K4); the browser builds the zip."""
     _require(can_export(current), "You can't export compliance packs.")
     file = await get_file(session, current, file_id)
+    not_archived(file)
     prefix = get_settings().api_prefix
     names = {a.id: a.full_name for a in await _applicants(session, file.id)}
     records = await _records(session, file.id)

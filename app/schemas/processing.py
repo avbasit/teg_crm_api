@@ -310,6 +310,8 @@ class FileAllowed(BaseModel):
     statuses: list[FileStatus]
     kyc: bool = False
     """See the KYC tab (``processing.kyc`` view)."""
+    archive: bool = False
+    """Archive offline (P8): a completed, refused or withdrawn file, by those who close files."""
 
 
 ConsentMethod = Literal["signed_form", "email", "portal", "other"]
@@ -356,6 +358,8 @@ class FileDetail(FileListItem):
     agent_of_record: str | None
     agent_of_record_required: bool
     close_reason: str | None
+    archived_at: datetime | None = None
+    archived_documents: int | None = None
     contact_id: uuid.UUID | None
     support_staff: list[UserRef]
     stages: list[FileStage]

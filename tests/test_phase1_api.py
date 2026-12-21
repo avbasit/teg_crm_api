@@ -398,7 +398,14 @@ PROCESSING = ["processing.my_files", "processing.files", "processing.board"]  # 
 # At Risk (P4): Super Admin, Administrator and Head of Processing.
 # Payments (P5): Super Admin, Administrator, Finance, Head of Processing, Case Manager.
 # Compliance (P6): Super Admin, Administrator, Compliance Officer, Head of Processing, Case Manager.
-PROCESSING_ALL = [*PROCESSING, "processing.at_risk", "processing.payments", "processing.kyc"]
+# Reports (P8): Super Admin, Administrator, Head of Processing, Finance.
+PROCESSING_ALL = [
+    *PROCESSING,
+    "processing.at_risk",
+    "processing.payments",
+    "processing.kyc",
+    "processing.reports",
+]
 
 EXPECTED_MENUS = {
     "super_admin": {

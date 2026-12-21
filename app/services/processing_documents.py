@@ -66,6 +66,7 @@ from app.services.processing_service import (
     _open_file,
     can_verify_documents,
     get_file,
+    not_archived,
 )
 from app.services.stage_template_service import _program, _ref
 
@@ -924,7 +925,7 @@ async def download(
     document = await session.get(FileDocument, version.document_id)
     if document is None:
         raise not_found("Document")
-    await get_file(session, current, document.file_id)  # scope check
+    not_archived(await get_file(session, current, document.file_id))  # scope check
     size = int(version.size_bytes)
     parts = max(1, -(-size // PART_BYTES))
     if part < 0 or part >= parts:

@@ -79,6 +79,7 @@ from app.services.processing_service import (
     _activity,
     _scoped,
     get_file,
+    not_archived,
 )
 from app.services.stage_template_service import _program, _ref, current_template
 
@@ -1373,7 +1374,8 @@ async def download_proof(
 ) -> Part:
     """A part of a payment's proof (served through the CRM)."""
     _require(allowed(current).amounts, "You can't see payments.")
-    payment, _file = await _payment(session, current, payment_id)
+    payment, file = await _payment(session, current, payment_id)
+    not_archived(file)
     if payment.proof_status != "active" or not payment.proof_drive_file_id:
         raise not_found("Proof of payment")
     size = int(payment.proof_size_bytes or 0)

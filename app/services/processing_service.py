@@ -213,6 +213,16 @@ def _open_file(file: ProcessingFile) -> None:
         )
 
 
+def not_archived(file: ProcessingFile) -> None:
+    """Archive offline (P8): the documents are on TEG's hard drive, no longer in the CRM."""
+    if file.archived_at is not None:
+        day = file.archived_at.astimezone(HEAD_OFFICE_TZ).strftime("%d %b %Y")
+        raise invalid(
+            "archived_offline",
+            f"This file's documents were archived offline on {day}. Find them on TEG's hard drive.",
+        )
+
+
 def _today() -> date:
     return now_utc().astimezone(HEAD_OFFICE_TZ).date()
 
@@ -349,6 +359,8 @@ def allowed_statuses(current: CurrentUser, file: ProcessingFile) -> list[str]:
     Only Compliance (``processing.kyc`` edit) puts a file on compliance hold or releases it,
     and they may do that without the right to edit files.
     """
+    if file.archived_at is not None:
+        return []  # archived offline: the documents are gone, so it stays closed
     options = TRANSITIONS.get(file.status, ())
     hold = _can_hold(current)
     if not _can_edit(current):
@@ -450,6 +462,8 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
         agent_of_record=file.agent_of_record,
         agent_of_record_required=file.program.agent_of_record_required,
         close_reason=file.close_reason,
+        archived_at=file.archived_at,
+        archived_documents=file.archived_documents,
         contact_id=file.contact_id,
         support_staff=[UserRef.model_validate(s.user) for s in file.staff],
         stages=stages,
@@ -481,6 +495,11 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
             verify=can_verify_documents(current, file),
             statuses=allowed_statuses(current, file),  # type: ignore[arg-type]
             kyc=current.can(KYC_MENU, "view"),
+            archive=(
+                current.can(MENU, "assign")
+                and file.status in ("completed", "refused", "withdrawn")
+                and file.archived_at is None
+            ),
         ),
     )
 
@@ -1345,6 +1364,7 @@ async def set_status(
         raise forbidden("You can view this file but not change it.")
     file = await get_file(session, current, file_id)
     before = file.status
+    not_archived(file)
     if body.status == before:
         raise invalid("same_status", f"The file is already {STATUS_LABEL[before].lower()}.")
     if body.status not in TRANSITIONS.get(before, ()):

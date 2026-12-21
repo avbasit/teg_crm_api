@@ -117,6 +117,9 @@ class ProcessingFile(UuidPrimaryKeyMixin, TimestampMixin, Base):
     payments_folder_id: Mapped[str | None] = mapped_column(Text)
     finance_signed_off_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finance_signed_off_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    archived_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    archived_documents: Mapped[int | None] = mapped_column(Integer)
 
     program: Mapped[Program] = relationship(lazy="joined")
     route: Mapped[ProgramRoute | None] = relationship(lazy="joined")
