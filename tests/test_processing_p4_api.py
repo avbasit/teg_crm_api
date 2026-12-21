@@ -32,6 +32,8 @@ DEFAULTS = {
     "idle_cm_days": 10,
     "idle_hop_days": 20,
     "snooze_max_days": 3,
+    "payment_due_alert": 1,
+    "payment_hop_days": 14,
 }
 
 

@@ -91,6 +91,8 @@ LIMITS: dict[str, tuple[int, int]] = {
     "idle_cm_days": (1, 365),
     "idle_hop_days": (1, 365),
     "snooze_max_days": (1, 30),
+    "payment_due_alert": (0, 1),
+    "payment_hop_days": (1, 365),
 }
 
 
@@ -151,6 +153,7 @@ class Want:
     step: int
     title: str
     body: str
+    tab: str | None = None
 
 
 @dataclass
@@ -179,6 +182,7 @@ class _People:
         self.session, self.organization_id = session, organization_id
         self._heads: dict[uuid.UUID | None, list[uuid.UUID]] = {}
         self._admins: list[uuid.UUID] | None = None
+        self._finance: list[uuid.UUID] | None = None
 
     async def heads(self, office_id: uuid.UUID | None) -> list[uuid.UUID]:
         if office_id not in self._heads:
@@ -205,6 +209,26 @@ class _People:
                 ).all()
             )
         return self._admins
+
+    async def finance(self) -> list[uuid.UUID]:
+        """Active users with the Finance role (first or second role)."""
+        if self._finance is None:
+            role_ids = select(Role.id).where(
+                Role.organization_id == self.organization_id, Role.key == "finance"
+            )
+            self._finance = list(
+                (
+                    await self.session.scalars(
+                        select(User.id).where(
+                            User.organization_id == self.organization_id,
+                            User.status == "active",
+                            User.archived_at.is_(None),
+                            or_(User.role_id.in_(role_ids), User.second_role_id.in_(role_ids)),
+                        )
+                    )
+                ).all()
+            )
+        return self._finance
 
     async def case_manager(self, file: ProcessingFile) -> list[uuid.UUID]:
         """The case manager, or the Head(s) of Processing when the file has none."""
@@ -233,6 +257,7 @@ async def _wanted(
         step: int,
         title: str,
         body: str,
+        tab: str | None = None,
     ) -> None:
         for person in dict.fromkeys(recipients):
             wants.append(
@@ -245,6 +270,7 @@ async def _wanted(
                     step,
                     title,
                     f"{file.file_number} · {file.client_name} · {body}",
+                    tab,
                 )
             )
 
@@ -475,6 +501,43 @@ async def _wanted(
                 text,
             )
 
+    # Payments (P5) ------------------------------------------------------------------------
+    due_alert, hop_days = rules["payment_due_alert"], rules["payment_hop_days"]
+    if due_alert or hop_days is not None:
+        from app.services import processing_money  # noqa: PLC0415 - avoids an import cycle
+
+        for payment in await processing_money.overdue_charges(session, ids, today):
+            file = by_id[payment.file_id]
+            assert payment.due_on is not None
+            late = (today - payment.due_on).days
+            base = f"pay:{payment.id}:{payment.due_on.isoformat()}"
+            when = "due today" if late == 0 else f"overdue by {_days(late)}"
+            if due_alert:
+                sales = [file.sales_owner_user_id] if file.sales_owner_user_id else []
+                add(
+                    file,
+                    [*await people.finance(), *sales],
+                    f"{base}:due",
+                    "payment_due",
+                    "amber",
+                    0,
+                    f"Payment {when}: {payment.label}",
+                    f"due {payment.due_on:%d %b %Y}",
+                    "payments",
+                )
+            if hop_days is not None and late >= hop_days:
+                add(
+                    file,
+                    await people.heads(file.office_id),
+                    f"{base}:hop",
+                    "payment_hop",
+                    "red",
+                    1,
+                    f"Escalated: payment overdue by {_days(late)}",
+                    f"{payment.label} · due {payment.due_on:%d %b %Y}",
+                    "payments",
+                )
+
     # No activity --------------------------------------------------------------------------
     last = dict(
         (
@@ -562,7 +625,7 @@ async def evaluate(
                 alert_key=key,
                 phase=want.phase,
                 fire_on=today,
-                link=f"/processing/files/{want.file.id}",
+                link=f"/processing/files/{want.file.id}" + (f"?tab={want.tab}" if want.tab else ""),
             )
             session.add(alert)
         elif alert.cancelled_at is None:

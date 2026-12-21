@@ -20,6 +20,7 @@ from app.services import (
     meta_service,
     partner_marketing_service,
     processing_alerts,
+    processing_money,
     staff_library_service,
 )
 
@@ -38,7 +39,13 @@ def _check(authorization: str | None) -> None:
 @router.get("/{job}")
 async def run_job(
     job: Literal[
-        "leads", "spend", "compliance-reminders", "marketing", "processing-alerts", "push"
+        "leads",
+        "spend",
+        "compliance-reminders",
+        "marketing",
+        "processing-alerts",
+        "push",
+        "fx-rates",
     ],
     session: DbSession,
     authorization: Annotated[str | None, Header()] = None,
@@ -49,8 +56,11 @@ async def run_job(
     ``marketing``: pick up marketing material (partner and staff) added in Google Drive.
     ``processing-alerts``: stage overrun, documents, RFE and inactivity alerts (hourly).
     ``push``: phone notifications for new leads, task reminders and notices (every 5 min).
+    ``fx-rates``: today's exchange rates to AED (daily).
     """
     _check(authorization)
+    if job == "fx-rates":
+        return {"job": job, "results": await processing_money.fetch_rates(session)}
     if job == "push":
         return {"job": job, "results": await bell_push.run_job(session)}
     if job == "processing-alerts":

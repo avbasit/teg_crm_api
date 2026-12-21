@@ -35,6 +35,12 @@ class AlertRules(BaseModel):
     idle_cm_days: int | None = 10
     idle_hop_days: int | None = 20
     snooze_max_days: int | None = 3
+    payment_due_alert: int | None = Field(
+        default=1, description="1 = tell Finance and the sales owner when a payment falls due."
+    )
+    payment_hop_days: int | None = Field(
+        default=14, description="Tell Heads of Processing this many days after a missed payment."
+    )
 
 
 class MyAlert(BaseModel):

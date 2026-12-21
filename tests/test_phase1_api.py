@@ -384,6 +384,8 @@ ADMIN_SETTINGS = [
     "settings.processing_stages",  # Processing P1 (18 Dec 2026)
     "settings.document_checklists",  # Processing P3 (20 Dec 2026)
     "settings.processing_alerts",  # Processing P4 (20 Dec 2026)
+    "settings.fee_templates",  # Processing P5 (21 Dec 2026)
+    "settings.exchange_rates",
 ]
 # B2B Partners (7-8 Dec 2026)
 B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates", "b2b.marketing"]
@@ -392,7 +394,8 @@ ALL_LEADS = ["leads.all", "leads.unassigned", "leads.duplicates", "leads.import"
 # Processing P1 (18 Dec 2026): files you work on or sold, and every file in your scope.
 PROCESSING = ["processing.my_files", "processing.files", "processing.board"]  # Pipeline: P2
 # At Risk (P4): Super Admin, Administrator and Head of Processing.
-PROCESSING_ALL = [*PROCESSING, "processing.at_risk"]
+# Payments (P5): Super Admin, Administrator, Finance, Head of Processing, Case Manager.
+PROCESSING_ALL = [*PROCESSING, "processing.at_risk", "processing.payments"]
 
 EXPECTED_MENUS = {
     "super_admin": {

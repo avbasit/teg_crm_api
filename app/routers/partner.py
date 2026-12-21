@@ -51,6 +51,7 @@ from app.schemas.partners import (
     UploadStart,
     UploadTicketOut,
 )
+from app.schemas.processing_money import PartnerEarnings
 from app.services import (
     annex_service,
     b2b_service,
@@ -60,6 +61,7 @@ from app.services import (
     partner_marketing_service,
     partner_service,
     partner_tracking_service,
+    processing_commission,
 )
 from app.services.partner_auth_service import PartnerContext
 from app.services.partner_service import UploadTicket
@@ -526,6 +528,17 @@ async def commissions(partner: PartnerDep, session: DbSession) -> list[Engagemen
     """Annex 1 in force per engagement, with every version and any amendment in progress."""
     rows = await annex_service.commissions(session, partner)
     return [EngagementCommissions.model_validate(r) for r in rows]
+
+
+@router.get(
+    "/commissions/earned",
+    response_model=PartnerEarnings,
+    responses=ERRORS,
+    summary="Commission earned on my clients",
+)
+async def commissions_earned(partner: PartnerDep, session: DbSession) -> PartnerEarnings:
+    """Commission on each of your clients' TEG fee payments, with its status."""
+    return await processing_commission.partner_earnings(session, partner.partner_id)
 
 
 @router.post(

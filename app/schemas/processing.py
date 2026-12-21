@@ -289,12 +289,21 @@ class QueryOut(BaseModel):
     created_at: datetime
 
 
+class PaymentGate(BaseModel):
+    """Payments not received yet that a stage needs before the file enters it (P5)."""
+
+    stage: str
+    payments: list[str]
+
+
 class FileAllowed(BaseModel):
     """What the signed-in user may do on this file."""
 
     edit: bool
     assign: bool
     override: bool
+    override_payments: bool
+    """Override a payment gate (Finance and up)."""
     verify: bool = False
     """Mark documents verified or needing correction (case manager and support staff on
     their files, Head of Processing and up on all)."""
@@ -329,6 +338,8 @@ class FileDetail(FileListItem):
     """Where an imported file came from (e.g. "Portugal D2 #1")."""
     documents: DocumentProgress
     queries: list[QueryOut]
+    payment_gates: list[PaymentGate]
+    """Stages waiting for payments (labels only; amounts are on the Payments tab)."""
     allowed: FileAllowed
 
 

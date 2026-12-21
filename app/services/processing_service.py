@@ -365,6 +365,8 @@ def _applicant_out(applicant: Applicant, file: ProcessingFile, today: date) -> A
 
 async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID) -> FileDetail:
     """File 360: summary, stages, applicants, references and what the caller may do."""
+    from app.services import processing_money  # noqa: PLC0415 - it imports this module
+
     file = await get_file(session, current, file_id)
     now = now_utc()
     extras = await _extras(session, [file])
@@ -442,10 +444,12 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
         legacy_ref=file.legacy_ref,
         documents=await processing_checklist.file_progress(session, file.id),
         queries=await _queries(session, file.id, today),
+        payment_gates=await processing_money.gates_waiting(session, file),
         allowed=FileAllowed(
             edit=_can_edit(current) and file.status not in CLOSED,
             assign=_can_assign(current),
             override=_can_assign(current),
+            override_payments=processing_money.can_override_payments(current),
             verify=can_verify_documents(current, file),
             statuses=allowed_statuses(current, file),  # type: ignore[arg-type]
         ),
@@ -782,6 +786,8 @@ async def _create(
     contact: Contact,
     lead: Lead | None,
 ) -> ProcessingFile:
+    from app.services import processing_money  # noqa: PLC0415 - it imports this module
+
     program, template = await _program_with_stages(session, current, body.program_id)
     route = await _route(session, program, body.route_id)
     if (body.case_manager_user_id or body.support_user_ids) and not _can_assign(current):
@@ -832,6 +838,7 @@ async def _create(
     await processing_checklist.sync(
         session, file, current.user.id, now.astimezone(HEAD_OFFICE_TZ).date()
     )
+    await processing_money.schedule_new_file(session, file, current.user.id)
     session.add(
         StageMove(
             file_id=file.id,
@@ -1160,6 +1167,8 @@ async def move_stage(
     body: StageMoveIn,
 ) -> FileDetail:
     """Move the file to another stage of its list (rules in the module docstring)."""
+    from app.services import processing_money  # noqa: PLC0415 - it imports this module
+
     _require_edit(current)
     file = await get_file(session, current, file_id)
     _open_file(file)
@@ -1192,13 +1201,23 @@ async def move_stage(
                     f"{gates[-1]} needs all required documents verified "
                     f"({docs.done} of {docs.required} so far)."
                 )
+        money = await processing_money.gate_problems(session, file, [*between, target])
+    else:
+        money = []
     kind = "forward" if forward else "backward"
+    if problems and not _can_assign(current):
+        raise invalid(
+            "stage_rules",
+            " ".join([*problems, *money])
+            + " A Head of Processing can override this with a reason.",
+        )
+    if money and not processing_money.can_override_payments(current):
+        raise invalid(
+            "payment_gate",
+            " ".join([*problems, *money]) + " Finance can override this with a reason.",
+        )
+    problems += money
     if problems:
-        if not _can_assign(current):
-            raise invalid(
-                "stage_rules",
-                " ".join(problems) + " A Head of Processing can override this with a reason.",
-            )
         if not body.override_reason:
             raise invalid(
                 "override_reason_required", " ".join(problems) + " Give a reason to override."

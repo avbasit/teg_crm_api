@@ -1,7 +1,8 @@
-"""Processing & Tracking: stage lists, processing files and what hangs off them (0029-0031)."""
+"""Processing & Tracking: stage lists, processing files and what hangs off them (0029-0034)."""
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -12,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -111,6 +113,9 @@ class ProcessingFile(UuidPrimaryKeyMixin, TimestampMixin, Base):
     drive_folder_id: Mapped[str | None] = mapped_column(Text)
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_seconds: Mapped[int] = mapped_column(BigInteger, default=0)
+    payments_folder_id: Mapped[str | None] = mapped_column(Text)
+    finance_signed_off_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finance_signed_off_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
 
     program: Mapped[Program] = relationship(lazy="joined")
     route: Mapped[ProgramRoute | None] = relationship(lazy="joined")
@@ -335,3 +340,101 @@ class PushSent(Base):
     )
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FeeTemplateItem(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """One payment in a programme's fee template (route empty = every route)."""
+
+    __tablename__ = "fee_template_items"
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id")
+    program_id: Mapped[uuid.UUID] = _fk("programs.id")
+    route_id: Mapped[uuid.UUID | None] = _fk("program_routes.id")
+    position: Mapped[int] = mapped_column(SmallInteger)
+    type: Mapped[str] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(Text)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3))
+    due_days: Mapped[int | None] = mapped_column(SmallInteger)
+    before_stage: Mapped[str | None] = mapped_column(Text)
+    created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FilePayment(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """A payment (or refund) on a processing file."""
+
+    __tablename__ = "file_payments"
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id")
+    file_id: Mapped[uuid.UUID] = _fk("processing_files.id", ondelete="CASCADE")
+    template_item_id: Mapped[uuid.UUID | None] = _fk("fee_template_items.id")
+    kind: Mapped[str] = mapped_column(Text, default="charge")
+    type: Mapped[str] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(Text)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3))
+    due_on: Mapped[date | None] = mapped_column(Date)
+    before_stage: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    paid_on: Mapped[date | None] = mapped_column(Date)
+    method: Mapped[str | None] = mapped_column(Text)
+    reference: Mapped[str | None] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
+    refund_of_id: Mapped[uuid.UUID | None] = _fk("file_payments.id")
+    reason: Mapped[str | None] = mapped_column(Text)
+    decided_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str | None] = mapped_column(Text)
+    proof_status: Mapped[str | None] = mapped_column(Text)
+    proof_folder_id: Mapped[str | None] = mapped_column(Text)
+    proof_drive_file_id: Mapped[str | None] = mapped_column(Text)
+    proof_file_name: Mapped[str | None] = mapped_column(Text)
+    proof_mime_type: Mapped[str | None] = mapped_column(Text)
+    proof_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    recorded_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FileCommission(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    """Partner commission earned on a TEG fee payment (or clawed back on a TEG fee refund)."""
+
+    __tablename__ = "file_commissions"
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id")
+    file_id: Mapped[uuid.UUID] = _fk("processing_files.id", ondelete="CASCADE")
+    partner_id: Mapped[uuid.UUID] = _fk("partners.id")
+    payment_id: Mapped[uuid.UUID] = _fk("file_payments.id")
+    annex_id: Mapped[uuid.UUID | None] = _fk("agreement_annexes.id")
+    kind: Mapped[str] = mapped_column(Text)
+    rate_type: Mapped[str] = mapped_column(Text)
+    rate_value: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    """Negative for a clawback."""
+    currency: Mapped[str] = mapped_column(String(3))
+    due_on: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(Text, default="accrued")
+    approved_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_on: Mapped[date | None] = mapped_column(Date)
+    method: Mapped[str | None] = mapped_column(Text)
+    reference: Mapped[str | None] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
+    paid_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    reversed_reason: Mapped[str | None] = mapped_column(Text)
+    reversed_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FxRate(Base):
+    """An exchange rate to AED for one day (api = fetched, manual = set by Finance)."""
+
+    __tablename__ = "fx_rates"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    currency: Mapped[str] = mapped_column(String(3), primary_key=True)
+    aed_per_unit: Mapped[Decimal] = mapped_column(Numeric(18, 8))
+    source: Mapped[str] = mapped_column(Text)
+    set_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
