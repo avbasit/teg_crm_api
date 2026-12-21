@@ -12,6 +12,7 @@ missing documents, to copy into WhatsApp, open in an email to the client, or ema
 partner. Each one sent is on the file timeline.
 """
 
+import re
 import uuid
 from datetime import datetime
 from pathlib import PurePath
@@ -54,7 +55,7 @@ from app.services.processing_documents import (
     can_edit,
     documents,
 )
-from app.services.processing_service import CLOSED, _activity, _open_file, get_file
+from app.services.processing_service import CLOSED, MENTION, _activity, _open_file, get_file
 
 # What the partner sees of a file's status: holds are never explained (a compliance hold
 # can be sensitive), drafts are not shown.
@@ -79,6 +80,11 @@ DOCUMENT_STATUS = {
 }
 UPLOADABLE = ("requested", "needs_correction", "received", "under_review")
 SHARED_VISIBILITY = ("partner", "client")
+
+
+def _without_mentions(text: str) -> str:
+    """A note as the partner reads it: ``@username`` mentions (staff names) taken out."""
+    return re.sub(r"[ \t]{2,}", " ", MENTION.sub("", text)).strip()
 
 
 def stage_label(file: ProcessingFile) -> str | None:
@@ -202,7 +208,10 @@ async def _partner_file(session: AsyncSession, file: ProcessingFile) -> PartnerF
         target_submission_date=file.target_submission_date,
         documents=documents,
         missing=sum(1 for d in documents if d.status in ("needed", "send_again") and d.is_required),
-        notes=[PartnerFileNote(id=n.id, body=n.body or "", at=n.occurred_at) for n in notes],
+        notes=[
+            PartnerFileNote(id=n.id, body=_without_mentions(n.body or ""), at=n.occurred_at)
+            for n in notes
+        ],
     )
 
 
@@ -417,7 +426,8 @@ async def draft(
         lines.append("Your application has been submitted. We are waiting for the decision.")
     elif stage:
         lines.append(f"Where it is now: *{stage}*")
-    lines += ["", missing, "", "Kind regards,", current.user.full_name, "TEG Consultancy"]
+    # No staff name: partners see every update sent (R2). Staff can sign it themselves.
+    lines += ["", missing, "", "Kind regards,", "TEG Consultancy"]
     client_email, client_phone = await _client_contact(session, file)
     partner_name, partner_email_address = await _partner_contact(session, file)
     return StatusUpdateDraft(

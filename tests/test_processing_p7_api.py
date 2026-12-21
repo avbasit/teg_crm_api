@@ -86,7 +86,11 @@ async def test_partner_sees_the_file_and_uploads(client, world, make_user, fakes
     notes = f"/api/v1/processing/files/{file['id']}/notes"
     await client.post(notes, json={"body": "Margin is thin on this one", "visibility": "internal"})
     await client.post(
-        notes, json={"body": "Please send the passport scan", "visibility": "partner"}
+        notes,
+        json={
+            "body": f"Please send the passport scan @{manager.username}",
+            "visibility": "partner",
+        },
     )
 
     # A stage with a client-facing label (not mapped to a milestone) is shared and emailed.
@@ -114,7 +118,13 @@ async def test_partner_sees_the_file_and_uploads(client, world, make_user, fakes
         "Bank statement": "needed",
     }
     assert seen["missing"] == 2
-    for hidden in ("Margin is thin", manager.full_name, admin.full_name, "Docs chase"):
+    for hidden in (
+        "Margin is thin",
+        manager.full_name,
+        admin.full_name,
+        "Docs chase",
+        f"@{manager.username}",
+    ):
         assert hidden not in got.text
     timeline = [e["message"] for e in got.json()["timeline"] if e["message"]]
     assert any("is now at: Collecting documents" in m for m in timeline)
@@ -178,7 +188,7 @@ async def test_status_update_and_mentions(client, world, make_user, fakes):  # n
     assert draft.status_code == 200, draft.text
     body = draft.json()
     assert "*Getting started*" in body["text"] and "Passport" in body["text"]
-    assert body["text"].startswith("Hello Nadia,")
+    assert body["text"].startswith("Hello Nadia,") and admin.full_name not in body["text"]
     assert body["partner_email"] == partner["email"] and body["client_email"]
 
     sent = len(email.sent)
