@@ -38,7 +38,7 @@ from app.models.processing import (
     FileDocument,
     ProcessingFile,
 )
-from app.repositories.audit_repository import add_audit_log
+from app.repositories.audit_repository import add_audit_log, log_document_view
 from app.schemas.processing_documents import (
     ChecklistOut,
     ChecklistSave,
@@ -916,7 +916,11 @@ class Part:
 
 
 async def download(
-    session: AsyncSession, current: CurrentUser, version_id: uuid.UUID, part: int
+    session: AsyncSession,
+    current: CurrentUser,
+    version_id: uuid.UUID,
+    part: int,
+    request: Request | None = None,
 ) -> Part:
     """A part of an uploaded document (header ``X-Parts`` says how many there are)."""
     version = await session.get(DocumentVersion, version_id)
@@ -925,7 +929,8 @@ async def download(
     document = await session.get(FileDocument, version.document_id)
     if document is None:
         raise not_found("Document")
-    not_archived(await get_file(session, current, document.file_id))  # scope check
+    file = await get_file(session, current, document.file_id)  # scope check
+    not_archived(file)
     size = int(version.size_bytes)
     parts = max(1, -(-size // PART_BYTES))
     if part < 0 or part >= parts:
@@ -940,4 +945,19 @@ async def download(
         )
     except DriveError as exc:
         raise partner_service.drive_unavailable(exc) from exc
+    if part == 0:
+        await log_document_view(
+            session,
+            request,
+            organization_id=current.organization_id,
+            actor_user_id=current.user.id,
+            file_id=file.id,
+            details={
+                "kind": "document",
+                "document": document.name,
+                "applicant": await _owner_name(session, document),
+                "version": version.version,
+                "file_name": version.file_name,
+            },
+        )
     return Part(version.file_name, version.mime_type, content, parts)

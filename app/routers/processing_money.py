@@ -357,12 +357,13 @@ async def complete_proof_upload(
 )
 async def proof_file(
     payment_id: uuid.UUID,
+    request: Request,
     current: CurrentUserDep,
     session: DbSession,
     part: Annotated[int, Query(ge=0)] = 0,
 ) -> Response:
     """One part of a proof of payment; header ``X-Parts`` says how many."""
-    got = await processing_money.download_proof(session, current, payment_id, part)
+    got = await processing_money.download_proof(session, current, payment_id, part, request)
     return Response(
         content=got.content,
         media_type="application/octet-stream",

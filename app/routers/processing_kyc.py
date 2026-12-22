@@ -173,12 +173,13 @@ async def remove_evidence(
 )
 async def evidence_file(
     evidence_id: uuid.UUID,
+    request: Request,
     current: CurrentUserDep,
     session: DbSession,
     part: Annotated[int, Query(ge=0)] = 0,
 ) -> Response:
     """One part of an evidence file; header ``X-Parts`` says how many."""
-    got = await processing_kyc.download(session, current, evidence_id, part)
+    got = await processing_kyc.download(session, current, evidence_id, part, request)
     return Response(
         content=got.content,
         media_type="application/octet-stream",

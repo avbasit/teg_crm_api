@@ -205,6 +205,7 @@ async def complete_upload(
 )
 async def document_file(
     version_id: uuid.UUID,
+    request: Request,
     current: CurrentUserDep,
     session: DbSession,
     part: Annotated[int, Query(ge=0)] = 0,
@@ -213,7 +214,7 @@ async def document_file(
 
     The browser joins the parts. Files are served through the CRM, never by a Drive link.
     """
-    got = await processing_documents.download(session, current, version_id, part)
+    got = await processing_documents.download(session, current, version_id, part, request)
     return Response(
         content=got.content,
         media_type="application/octet-stream",

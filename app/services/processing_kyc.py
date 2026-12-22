@@ -38,7 +38,7 @@ from app.models.processing import (
     KycRecord,
     ProcessingFile,
 )
-from app.repositories.audit_repository import add_audit_log
+from app.repositories.audit_repository import add_audit_log, log_document_view
 from app.schemas.processing import ConsentOut, KycSummary
 from app.schemas.processing_documents import DocumentUploadStart
 from app.schemas.processing_kyc import (
@@ -853,11 +853,15 @@ async def remove_evidence(
 
 
 async def download(
-    session: AsyncSession, current: CurrentUser, evidence_id: uuid.UUID, part: int
+    session: AsyncSession,
+    current: CurrentUser,
+    evidence_id: uuid.UUID,
+    part: int,
+    request: Request | None = None,
 ) -> processing_documents.Part:
     """A part of an evidence file (header ``X-Parts`` says how many there are)."""
     _require(can_view(current), "You can't see KYC records.")
-    evidence, _record, file, _applicant = await _evidence_row(session, current, evidence_id)
+    evidence, _record, file, applicant = await _evidence_row(session, current, evidence_id)
     not_archived(file)
     if evidence.status != "active" or not evidence.drive_file_id:
         raise not_found("Evidence")
@@ -872,6 +876,20 @@ async def download(
         content = await get_drive().download_range(evidence.drive_file_id, start, end)
     except DriveError as exc:
         raise partner_service.drive_unavailable(exc) from exc
+    if part == 0:
+        await log_document_view(
+            session,
+            request,
+            organization_id=current.organization_id,
+            actor_user_id=current.user.id,
+            file_id=file.id,
+            details={
+                "kind": "kyc_evidence",
+                "document": "KYC evidence",
+                "applicant": applicant.full_name,
+                "file_name": evidence.file_name,
+            },
+        )
     return processing_documents.Part(evidence.file_name, evidence.mime_type, content, parts)
 
 

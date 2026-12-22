@@ -44,7 +44,7 @@ from app.models.processing import (
     ProcessingFile,
     TemplateStage,
 )
-from app.repositories.audit_repository import add_audit_log
+from app.repositories.audit_repository import add_audit_log, log_document_view
 from app.schemas.processing import NamedRef, PaymentGate
 from app.schemas.processing_money import (
     DecideIn,
@@ -1370,7 +1370,11 @@ class Part:
 
 
 async def download_proof(
-    session: AsyncSession, current: CurrentUser, payment_id: uuid.UUID, part: int
+    session: AsyncSession,
+    current: CurrentUser,
+    payment_id: uuid.UUID,
+    part: int,
+    request: Request | None = None,
 ) -> Part:
     """A part of a payment's proof (served through the CRM)."""
     _require(allowed(current).amounts, "You can't see payments.")
@@ -1392,6 +1396,19 @@ async def download_proof(
         )
     except DriveError as exc:
         raise partner_service.drive_unavailable(exc) from exc
+    if part == 0:
+        await log_document_view(
+            session,
+            request,
+            organization_id=current.organization_id,
+            actor_user_id=current.user.id,
+            file_id=file.id,
+            details={
+                "kind": "payment_proof",
+                "document": f"Proof of payment: {payment.label}",
+                "file_name": payment.proof_file_name,
+            },
+        )
     return Part(
         payment.proof_file_name or "proof",
         payment.proof_mime_type or "application/octet-stream",

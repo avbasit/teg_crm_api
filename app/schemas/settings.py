@@ -332,3 +332,5 @@ class AuditLogOut(BaseModel):
     changes: dict[str, Any] | None
     ip_address: str | None
     created_at: datetime
+    entity_label: str | None = None
+    """A readable name for the record (a processing file's number)."""

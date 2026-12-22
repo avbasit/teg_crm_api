@@ -91,6 +91,9 @@ async def list_audit_logs(
     actor_user_id: uuid.UUID | None,
     limit: int,
     offset: int,
+    action: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> tuple[list[AuditLog], int]:
     """Newest-first page of audit entries plus the total count."""
     query: Select[tuple[AuditLog]] = select(AuditLog).where(
@@ -102,11 +105,43 @@ async def list_audit_logs(
         query = query.where(AuditLog.entity_id == entity_id)
     if actor_user_id:
         query = query.where(AuditLog.actor_user_id == actor_user_id)
+    if action:
+        query = query.where(AuditLog.action == action)
+    if since:
+        query = query.where(AuditLog.created_at >= since)
+    if until:
+        query = query.where(AuditLog.created_at < until)
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = await session.scalars(
         query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).offset(offset)
     )
     return list(rows), total
+
+
+async def log_document_view(
+    session: AsyncSession,
+    request: Request | None,
+    *,
+    organization_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    file_id: uuid.UUID,
+    details: dict[str, Any],
+) -> None:
+    """Record that someone opened or downloaded a stored file of a processing file (PR-C6).
+
+    Called on the first part only, so a file fetched in parts is one entry.
+    """
+    add_audit_log(
+        session,
+        organization_id=organization_id,
+        actor_user_id=actor_user_id,
+        entity_type="processing_file",
+        entity_id=file_id,
+        action="document_viewed",
+        changes=details,
+        request=request,
+    )
+    await session.commit()
 
 
 async def log_export(
