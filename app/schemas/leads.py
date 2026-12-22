@@ -298,6 +298,12 @@ class TaskOut(BaseModel):
     lead: TaskLead | None
     file: TaskFile | None = None
     assignee: UserRef | None
+    on_calendar: bool = Field(
+        default=False, description="The follow-up is on Google Calendar (the assignee is a guest)."
+    )
+    calendar_error: str | None = Field(
+        default=None, description="Why it hasn't reached Google Calendar yet (being retried)."
+    )
 
 
 class BulkRequest(BaseModel):

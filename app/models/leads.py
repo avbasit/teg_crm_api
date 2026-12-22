@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     Numeric,
+    SmallInteger,
     Text,
     func,
 )
@@ -298,6 +299,12 @@ class Task(UuidPrimaryKeyMixin, TimestampMixin, Base):
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id")
     )
+    # Google Calendar (migration 0041): lead follow-ups only.
+    calendar_event_id: Mapped[str | None] = mapped_column(Text)
+    calendar_sync_needed: Mapped[bool] = mapped_column(Boolean, default=False)
+    calendar_attempts: Mapped[int] = mapped_column(SmallInteger, default=0)
+    calendar_error: Mapped[str | None] = mapped_column(Text)
+    calendar_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     lead: Mapped[Lead | None] = relationship(lazy="joined")
     assignee: Mapped[User | None] = relationship(foreign_keys=[assigned_to_user_id], lazy="joined")

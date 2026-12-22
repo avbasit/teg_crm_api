@@ -16,6 +16,7 @@ from app.core.errors import AppError
 from app.integrations.meta import MetaError
 from app.services import (
     bell_push,
+    calendar_sync,
     compliance_service,
     meta_service,
     partner_marketing_service,
@@ -57,14 +58,19 @@ async def run_job(
     ``marketing``: pick up marketing material (partner and staff) added in Google Drive.
     ``processing-alerts``: stage overrun, documents, RFE and inactivity alerts (hourly);
     also encrypts passport numbers and dates of birth written before encryption.
-    ``push``: phone notifications for new leads, task reminders and notices (every 5 min).
+    ``push``: phone notifications for new leads, task reminders and notices (every 5 min);
+    also retries lead follow-ups waiting to reach Google Calendar.
     ``fx-rates``: today's exchange rates to AED (daily).
     """
     _check(authorization)
     if job == "fx-rates":
         return {"job": job, "results": await processing_money.fetch_rates(session)}
     if job == "push":
-        return {"job": job, "results": await bell_push.run_job(session)}
+        return {
+            "job": job,
+            "results": await bell_push.run_job(session),
+            "calendar": await calendar_sync.run_job(session),
+        }
     if job == "processing-alerts":
         return {
             "job": job,

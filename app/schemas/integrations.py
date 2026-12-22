@@ -162,3 +162,45 @@ class SyncResult(BaseModel):
     skipped: int = 0
     failed: int = 0
     spend_rows: int = 0
+
+
+class CalendarStatusOut(BaseModel):
+    """Google Calendar: lead follow-ups as events (Settings › Integrations)."""
+
+    configured: bool = Field(description="The service account key is set in Vercel.")
+    connected: bool
+    account: str | None = Field(description="The Workspace account the events belong to.")
+    calendar_name: str
+    notify: bool = Field(description="Guests also get an invitation email.")
+    connected_at: datetime | None
+    connected_by: UserRef | None
+    client_id: str | None = Field(description="Paste into domain-wide delegation.")
+    scope: str
+    pending: int = Field(description="Follow-ups waiting to reach the calendar.")
+    failing: int = Field(description="Of those, how many failed the last try.")
+    on_calendar: int
+    last_error: str | None
+    users_without_email: list[UserRef] = Field(
+        description="Active staff without an email: their follow-ups can't be sent."
+    )
+
+
+class CalendarConnectIn(BaseModel):
+    """`PUT /integrations/google-calendar`."""
+
+    account: str = Field(min_length=3, max_length=254)
+    notify: bool = False
+
+
+class CalendarNotifyIn(BaseModel):
+    """`PATCH /integrations/google-calendar`."""
+
+    notify: bool
+
+
+class CalendarTestOut(BaseModel):
+    """Where the test event went."""
+
+    message: str
+    guest: str | None
+    start: datetime

@@ -49,7 +49,7 @@ from app.schemas.leads import (
     TaskUpdate,
 )
 from app.schemas.users import UserRef
-from app.services import intake_service
+from app.services import calendar_sync, intake_service
 from app.services.access import CurrentUser, load_user_rights, visible_user_ids
 
 MENU = "leads.all"
@@ -327,6 +327,8 @@ def to_task(task: Task, now: datetime, files: dict[uuid.UUID, TaskFile] | None =
         else None,
         file=(files or {}).get(task.file_id) if task.file_id else None,
         assignee=UserRef.model_validate(task.assignee) if task.assignee else None,
+        on_calendar=task.calendar_event_id is not None,
+        calendar_error=task.calendar_error if task.calendar_sync_needed else None,
     )
 
 
@@ -505,8 +507,13 @@ async def update_lead(
     if programme_change:
         changed["programme"] = programme_change
     if changed:
+        renamed = "first_name" in changed or "last_name" in changed
+        if renamed:  # event titles carry the client's name
+            await calendar_sync.mark_lead_events(session, [lead.id])
         _add_activity(session, current, lead, "edit", when=now_utc(), meta={"changes": changed})
         await session.commit()
+        if renamed:
+            await calendar_sync.sync_now(session, lead.organization_id, [lead.id])
     return await get_lead(session, current, lead.id)
 
 
@@ -520,6 +527,7 @@ async def delete_leads(
     )
     if ids:
         await session.execute(update(Lead).where(Lead.id.in_(ids)).values(deleted_at=now_utc()))
+        await calendar_sync.mark_lead_events(session, ids)
         add_audit_log(
             session,
             organization_id=current.organization_id,
@@ -531,6 +539,7 @@ async def delete_leads(
             request=request,
         )
         await session.commit()
+        await calendar_sync.sync_now(session, current.organization_id, ids)
     return _result(len(ids), len(lead_ids) - len(ids), "Not found or outside your scope.")
 
 
@@ -614,6 +623,7 @@ async def _assign(
         .where(Task.lead_id == lead.id, Task.completed_at.is_(None))
         .values(assigned_to_user_id=owner_id)
     )
+    await calendar_sync.mark_open_tasks(session, lead.organization_id, lead.id)
     return True
 
 
@@ -629,6 +639,7 @@ async def change_owner(
     await _check_owner(session, current, owner_id)
     if await _assign(session, current, lead, owner_id, "manual"):
         await session.commit()
+        await calendar_sync.sync_now(session, lead.organization_id, [lead.id])
     return await get_lead(session, current, lead.id)
 
 
@@ -716,6 +727,8 @@ async def log_activity(
             None,
         )
     await session.commit()
+    if data.follow_up:
+        await calendar_sync.sync_now(session, lead.organization_id, [lead.id])
     return await get_lead(session, current, lead.id)
 
 
@@ -774,6 +787,7 @@ async def _new_task(
         created_by_user_id=current.user.id,
     )
     session.add(task)
+    await calendar_sync.mark_task(session, task)
     _add_activity(
         session,
         current,
@@ -797,6 +811,7 @@ async def create_task(
         session, current, lead, data.type, data.due_at, data.notes, data.assigned_to_user_id
     )
     await session.commit()
+    await calendar_sync.sync_now(session, lead.organization_id, [lead.id])
     return await _get_task(session, current, task.id)
 
 
@@ -878,11 +893,15 @@ async def update_task(
     if changes.get("due_at"):
         if changes["due_at"].tzinfo is None:
             raise invalid("timezone_required", "Send the due time with a timezone (ISO 8601).")
-        task.due_at = changes["due_at"]
+        if changes["due_at"] != task.due_at:
+            task.due_at = changes["due_at"]
+            await calendar_sync.mark_task(session, task)
     if "notes" in changes:
         task.notes = changes["notes"]
     await _refresh_next_task(session, task.lead_id)
     await session.commit()
+    if task.calendar_sync_needed:
+        await calendar_sync.sync_now(session, task.organization_id, [task.lead_id])
     return await _get_task(session, current, task.id)
 
 
@@ -927,6 +946,7 @@ async def bulk_reassign(
             request=request,
         )
         await session.commit()
+        await calendar_sync.sync_now(session, current.organization_id, [lead.id for lead in leads])
     return _result(changed, len(lead_ids) - len(leads), "Not found or outside your scope.")
 
 

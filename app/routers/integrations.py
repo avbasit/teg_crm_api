@@ -1,4 +1,4 @@
-"""`/integrations`: Settings › Integrations and the public Meta webhook.
+"""`/integrations`: Settings › Integrations, the public Meta webhook and Google Calendar.
 
 Connect Meta, pick the Page and ad account, choose how leads are assigned.
 Rights (menu `settings.integrations`): view to see status; create to connect; edit to
@@ -28,6 +28,10 @@ from app.schemas.integrations import (
     AssignModeIn,
     BackfillIn,
     BackfillOut,
+    CalendarConnectIn,
+    CalendarNotifyIn,
+    CalendarStatusOut,
+    CalendarTestOut,
     ConnectUrl,
     IntegrationOut,
     PageOut,
@@ -36,7 +40,7 @@ from app.schemas.integrations import (
     SyncResult,
 )
 from app.schemas.users import UserRef
-from app.services import meta_links, meta_service
+from app.services import calendar_sync, meta_links, meta_service
 from app.services.intake_service import now_utc
 
 router = APIRouter(
@@ -283,3 +287,65 @@ async def meta_browse(
 ) -> list[AdNode]:
     """Live list of ad campaigns, ad sets or ads, with what each is linked to."""
     return await meta_links.browse(session, current, ad_account_id, level, parent)
+
+
+# --- Google Calendar: lead follow-ups as events -------------------------------------------
+
+
+@router.get(
+    "/google-calendar",
+    response_model=CalendarStatusOut,
+    dependencies=[RequirePermission(MENU, "view")],
+)
+async def calendar_status(current: CurrentUserDep, session: DbSession) -> CalendarStatusOut:
+    """Whether follow-ups go to Google Calendar, and what's waiting or failing."""
+    return await calendar_sync.status(session, current)
+
+
+@router.put(
+    "/google-calendar",
+    response_model=CalendarStatusOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission(MENU, "create")],
+)
+async def calendar_connect(
+    body: CalendarConnectIn, request: Request, current: CurrentUserDep, session: DbSession
+) -> CalendarStatusOut:
+    """Connect (or change) the Workspace account; makes its "CRM follow-ups" calendar."""
+    return await calendar_sync.connect(session, request, current, body.account, body.notify)
+
+
+@router.patch(
+    "/google-calendar",
+    response_model=CalendarStatusOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission(MENU, "edit")],
+)
+async def calendar_settings(
+    body: CalendarNotifyIn, request: Request, current: CurrentUserDep, session: DbSession
+) -> CalendarStatusOut:
+    """Turn invitation emails to guests on or off."""
+    return await calendar_sync.set_notify(session, request, current, body.notify)
+
+
+@router.post(
+    "/google-calendar/test",
+    response_model=CalendarTestOut,
+    responses=ERRORS,
+    dependencies=[RequirePermission(MENU, "edit")],
+)
+async def calendar_test(current: CurrentUserDep, session: DbSession) -> CalendarTestOut:
+    """Send a test event an hour from now, with you as the guest."""
+    return await calendar_sync.send_test(session, current)
+
+
+@router.delete(
+    "/google-calendar",
+    response_model=CalendarStatusOut,
+    dependencies=[RequirePermission(MENU, "delete")],
+)
+async def calendar_disconnect(
+    request: Request, current: CurrentUserDep, session: DbSession
+) -> CalendarStatusOut:
+    """Stop sending follow-ups (events already in Google stay)."""
+    return await calendar_sync.disconnect(session, request, current)
