@@ -35,7 +35,7 @@ from app.schemas.business import (
     NextDue,
 )
 from app.schemas.users import UserRef
-from app.services import compliance_service
+from app.services import compliance_service, processing_renewals
 from app.services.access import CurrentUser
 from app.services.intake_service import now_utc
 from app.services.lead_service import get_lead, lead_scope, scoped
@@ -226,11 +226,15 @@ async def list_for_lead(
     skipper = await compliance_service.can_skip(session, current, lead)
     closed = await compliance_service.closed_events(session, [e.id for e in entities])
     reopen = compliance_service.is_super_admin(current)
-    return [
+    visas = await processing_renewals.visa_files(session, [e.id for e in entities])
+    out = [
         to_out(e, today, cycles.get(e.id, []), allowed, can_skip=skipper, can_reopen=reopen,
                closed=closed.get(e.id, []))
         for e in entities
     ]  # fmt: skip
+    for item in out:
+        item.visa_files = visas.get(item.id, [])
+    return out
 
 
 async def create(
@@ -329,10 +333,12 @@ async def one(
     allowed = await compliance_service.can_act(session, current, entity.lead)
     skipper = await compliance_service.can_skip(session, current, entity.lead)
     closed = await compliance_service.closed_events(session, [entity.id])
-    return to_out(
+    out = to_out(
         entity, today_for(current), cycles.get(entity.id, []), allowed, can_skip=skipper,
         can_reopen=compliance_service.is_super_admin(current), closed=closed.get(entity.id, []),
     )  # fmt: skip
+    out.visa_files = (await processing_renewals.visa_files(session, [entity.id])).get(entity.id, [])
+    return out
 
 
 async def delete(

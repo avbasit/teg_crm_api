@@ -49,11 +49,12 @@ from app.schemas.processing_reports import (
     PartnerReportRow,
     ProcessingReport,
     ReasonRow,
+    RenewalWindowRow,
     ReportOption,
     StageTime,
     WorkloadRow,
 )
-from app.services import processing_money
+from app.services import processing_alerts, processing_money
 from app.services.access import CurrentUser
 from app.services.processing_service import CLOSED, HEAD_OFFICE_TZ
 
@@ -341,8 +342,40 @@ async def build(session: AsyncSession, current: CurrentUser, filters: Filters) -
             [p for p in partners.values() if p.opened or p.open_now],
             key=lambda r: (-r.opened, r.name),
         ),
+        renewals=await _renewals(session, current, filters, today),
         can_export=current.can(MENU, "export"),
     )
+
+
+async def _renewals(
+    session: AsyncSession, current: CurrentUser, filters: Filters, today: date
+) -> list[RenewalWindowRow]:
+    """Files not yet renewed whose earliest valid-until date is within 90 days (or past)."""
+    due = await processing_alerts.renewal_due(session, current.organization_id, today, 90)
+    if not due:
+        return []
+    query = select(ProcessingFile).where(ProcessingFile.id.in_(list(due)))
+    if filters.program_id:
+        query = query.where(ProcessingFile.program_id == filters.program_id)
+    if filters.office_id:
+        query = query.where(ProcessingFile.office_id == filters.office_id)
+    total = RenewalWindowRow(name="All programmes")
+    rows: dict[str, RenewalWindowRow] = {}
+    for file in (await session.scalars(query)).unique().all():
+        first = due[file.id][0].valid_until
+        assert first is not None  # noqa: S101 - filtered in the query
+        left = (first - today).days
+        row = rows.setdefault(file.program.name, RenewalWindowRow(name=file.program.name))
+        for r in (total, row):
+            if left < 0:
+                r.expired += 1
+            else:
+                r.within_30 += left <= 30
+                r.within_60 += left <= 60
+                r.within_90 += 1
+    if not rows:
+        return []
+    return [total, *sorted(rows.values(), key=lambda r: r.name)]
 
 
 async def _programmes(session: AsyncSession, current: CurrentUser) -> list[ReportOption]:
@@ -521,6 +554,11 @@ def excel(report: ProcessingReport) -> bytes:
         )
         sheet("Money by office", money_header, money_rows(report.money.by_office))
         sheet("Money by sales owner", money_header, money_rows(report.money.by_sales_owner))
+    sheet(
+        "Renewals",
+        ["Programme", "Expired", "Within 30 days", "Within 60 days", "Within 90 days"],
+        [[r.name, r.expired, r.within_30, r.within_60, r.within_90] for r in report.renewals],
+    )
     partner_header = ["Partner", "Opened", "Open now", "Completed", "Refused", "Withdrawn"]
     if report.money:
         partner_header.append("Received (AED)")

@@ -561,7 +561,7 @@ async def update_duplicate_rules(
 
 _PROGRAM_FIELDS = [
     "name", "country", "is_active", "is_business_formation", "offered_to_partners", "category",
-    "agent_of_record_required", "min_passport_validity_months",
+    "agent_of_record_required", "min_passport_validity_months", "needs_company",
 ]  # fmt: skip
 _PROGRAM_REQUIRED = (
     "name",
@@ -569,6 +569,7 @@ _PROGRAM_REQUIRED = (
     "is_business_formation",
     "offered_to_partners",
     "agent_of_record_required",
+    "needs_company",
 )
 
 

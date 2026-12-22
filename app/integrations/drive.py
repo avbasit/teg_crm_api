@@ -89,6 +89,7 @@ class DriveApi(Protocol):
     async def list_children(self, folder_ids: list[str]) -> list[DriveFile]: ...  # noqa: D102
     async def delete(self, file_id: str) -> None: ...  # noqa: D102
     async def rename(self, file_id: str, name: str) -> None: ...  # noqa: D102
+    async def copy(self, file_id: str, name: str, parent_id: str) -> str: ...  # noqa: D102
     async def upload_chunk(  # noqa: D102
         self, upload_url: str, data: bytes, start: int, total: int
     ) -> ChunkResult: ...
@@ -390,6 +391,16 @@ class GoogleDrive:
             "PATCH", f"{API}/files/{file_id}", params={"fields": "id"}, json={"name": name}
         )
 
+    async def copy(self, file_id: str, name: str, parent_id: str) -> str:
+        """Copy a file into a folder (Drive copies it server-side); returns the new ID."""
+        response = await self._request(
+            "POST",
+            f"{API}/files/{file_id}/copy",
+            params={"fields": "id"},
+            json={"name": name, "parents": [parent_id]},
+        )
+        return response.json()["id"]
+
 
 async def _google_chunk(upload_url: str, data: bytes, start: int, total: int) -> ChunkResult:
     """Send part of a file to a resumable session from the server.
@@ -535,6 +546,13 @@ class FakeDrive:
             file.name = name
         else:
             raise DriveError("File not found.")
+
+    async def copy(self, file_id: str, name: str, parent_id: str) -> str:
+        """Copy a stored file into a folder."""
+        file, data = self.files.get(file_id, (None, b""))
+        if file is None:
+            raise DriveError("File not found.")
+        return self._store(name, file.mime_type, data, parent_id).id
 
 
 _client: DriveApi | None = None

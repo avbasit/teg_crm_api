@@ -159,6 +159,9 @@ class ProgramOut(ApiModel):
     )
     agent_of_record_required: bool = False
     min_passport_validity_months: int | None = None
+    needs_company: bool = Field(
+        default=False, description="Files link to a company from Business Formation."
+    )
 
 
 class ProgramCreate(BaseModel):
@@ -172,6 +175,7 @@ class ProgramCreate(BaseModel):
     category: ProgramCategory | None = None
     agent_of_record_required: bool = False
     min_passport_validity_months: int | None = Field(default=None, ge=0, le=120)
+    needs_company: bool = False
 
 
 class ProgramUpdate(BaseModel):
@@ -185,6 +189,7 @@ class ProgramUpdate(BaseModel):
     category: ProgramCategory | None = None
     agent_of_record_required: bool | None = None
     min_passport_validity_months: int | None = Field(default=None, ge=0, le=120)
+    needs_company: bool | None = None
 
 
 class ProgramRouteOut(ApiModel):

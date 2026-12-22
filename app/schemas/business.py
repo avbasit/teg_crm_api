@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.common import ApiModel
+from app.schemas.processing_renewals import LinkedVisaFile
 from app.schemas.users import UserRef
 
 Jurisdiction = Literal["mainland", "freezone"]
@@ -173,6 +174,10 @@ class BusinessEntityOut(ApiModel):
     can_skip: bool | None = Field(default=None, description="Owner's manager or Super Admin.")
     can_reopen: bool | None = Field(default=None, description="Super Admin.")
     recent_cycles: list[ClosedCycleOut] = Field(default_factory=list)
+    visa_files: list[LinkedVisaFile] = Field(
+        default_factory=list,
+        description="Processing files linked to the company, with visa valid-until dates.",
+    )
     status: Literal["active", "liquidated"]
     liquidated_at: datetime | None
     remarks: str | None

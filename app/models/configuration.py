@@ -86,6 +86,8 @@ class Program(UuidPrimaryKeyMixin, TimestampMixin, Base):
     """Programme family (cbi, rbi, business_visa...); its code goes into file numbers."""
     agent_of_record_required: Mapped[bool] = mapped_column(Boolean, default=False)
     min_passport_validity_months: Mapped[int | None] = mapped_column(SmallInteger)
+    needs_company: Mapped[bool] = mapped_column(Boolean, default=False)
+    """Files link to a company from Business Formation (E-2, L-1A, UK Innovator...)."""
 
 
 class ProgramRoute(UuidPrimaryKeyMixin, TimestampMixin, Base):

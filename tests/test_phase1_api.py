@@ -394,17 +394,24 @@ B2B = ["b2b.applications", "b2b.partners", "b2b.clients", "b2b.duplicates", "b2b
 MARKETING = ["dashboard.pipeline", "dashboard.productivity", "dashboard.marketing"]
 ALL_LEADS = ["leads.all", "leads.unassigned", "leads.duplicates", "leads.import"]
 # Processing P1 (18 Dec 2026): files you work on or sold, and every file in your scope.
-PROCESSING = ["processing.my_files", "processing.files", "processing.board"]  # Pipeline: P2
+# Renewals (P8 part 2): whoever sees the Pipeline.
+PROCESSING = [
+    "processing.my_files",
+    "processing.files",
+    "processing.board",
+    "processing.renewals",
+]
 # At Risk (P4): Super Admin, Administrator and Head of Processing.
 # Payments (P5): Super Admin, Administrator, Finance, Head of Processing, Case Manager.
 # Compliance (P6): Super Admin, Administrator, Compliance Officer, Head of Processing, Case Manager.
 # Reports (P8): Super Admin, Administrator, Head of Processing, Finance.
 PROCESSING_ALL = [
-    *PROCESSING,
+    *PROCESSING[:3],
     "processing.at_risk",
     "processing.payments",
     "processing.kyc",
     "processing.reports",
+    "processing.renewals",
 ]
 
 EXPECTED_MENUS = {
@@ -454,7 +461,7 @@ EXPECTED_MENUS = {
     # Agent's CRM rights plus the B2B pages (decision 7 Dec 2026).
     "partnerships_manager": {
         "leads": ["leads.all"],
-        "processing": ["processing.files", "processing.board"],
+        "processing": ["processing.files", "processing.board", "processing.renewals"],
         "b2b": B2B,
         "settings": ["settings.b2b_commissions"],
     },

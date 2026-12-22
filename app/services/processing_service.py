@@ -399,12 +399,17 @@ def _applicant_out(applicant: Applicant, file: ProcessingFile, today: date) -> A
         passport_expiry=applicant.passport_expiry,
         passport_warning=warning,
         is_included=applicant.is_included,
+        valid_until=applicant.valid_until,
     )
 
 
 async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID) -> FileDetail:
     """File 360: summary, stages, applicants, references and what the caller may do."""
-    from app.services import processing_kyc, processing_money  # noqa: PLC0415 - they import this
+    from app.services import (  # noqa: PLC0415 - they import this module
+        processing_kyc,
+        processing_money,
+        processing_renewals,
+    )
 
     file = await get_file(session, current, file_id)
     now = now_utc()
@@ -456,6 +461,7 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
     ).all()
     today = now.astimezone(HEAD_OFFICE_TZ).date()
     tasks = await _file_tasks(session, file.id, now)
+    renewal, renewable = await processing_renewals.info(session, file, list(applicants))
     return FileDetail(
         **_list_item(file, extras, now),
         template_version=file.template.version,
@@ -487,6 +493,9 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
         queries=await _queries(session, file.id, today),
         payment_gates=await processing_money.gates_waiting(session, file),
         kyc=await processing_kyc.summary(session, file, list(applicants)),
+        renewal=renewal,
+        needs_company=file.program.needs_company,
+        company=await processing_renewals.company(session, file),
         allowed=FileAllowed(
             edit=_can_edit(current) and file.status not in CLOSED,
             assign=_can_assign(current),
@@ -500,6 +509,9 @@ async def detail(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID
                 and file.status in ("completed", "refused", "withdrawn")
                 and file.archived_at is None
             ),
+            valid_until=processing_renewals.can_set_valid_until(current, file),
+            renewal=_can_edit(current) and renewable,
+            company=_can_edit(current) and file.status not in ("refused", "withdrawn"),
         ),
     )
 

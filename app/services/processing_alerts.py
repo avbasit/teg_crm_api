@@ -11,6 +11,9 @@ now, from the spec's alert table with TEG's thresholds (Settings › Alert Rules
 - Authority query (RFE): case manager on entry and 7 and 2 days before the deadline; Head of
   Processing 2 days before if it is not answered.
 - No activity: case manager after 10 days; Head of Processing after 20 days.
+- Renewal due (P8): an applicant's "Valid until" date is 90, 60 and 30 days away: case
+  manager and sales owner; Head of Processing at 30 days (and once expired). All of them
+  stop once a renewal file is opened from the file.
 
 A file without a case manager sends the case manager's alerts to the Head of Processing.
 The "Director" step is the Super Admin (decided 20 Dec 2026).
@@ -64,6 +67,8 @@ CLOSED = processing_sla.CLOSED
 SOURCE = "processing"
 SUBJECT = "processing_file"
 MAX_PUSH_PER_RUN = 5
+RENEWAL_DAYS = (90, 60, 30)
+NOT_RENEWABLE = ("draft", "refused", "withdrawn")
 
 
 # --- Rules (Settings › Alert Rules) ----------------------------------------------------------
@@ -593,7 +598,9 @@ async def evaluate(
     if file_ids is not None:
         query = query.where(ProcessingFile.id.in_(file_ids))
     files = list((await session.scalars(query)).unique().all())
-    wants = {w.key: w for w in await _wanted(session, org, files, now)}
+    wanted = await _wanted(session, org, files, now)
+    wanted += await _renewal_wants(session, org, now, file_ids)
+    wants = {w.key: w for w in wanted}
 
     scope = [Alert.organization_id == org.id, Alert.source == SOURCE]
     if file_ids is not None:
@@ -647,6 +654,115 @@ async def evaluate(
             result.cancelled += 1
     await session.flush()
     return result
+
+
+async def renewal_due(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    today: Any,
+    days: int,
+    file_ids: list[uuid.UUID] | None = None,
+) -> dict[uuid.UUID, list[Applicant]]:
+    """Applicants (by file) whose "Valid until" is within ``days`` or past.
+
+    Only files that can be renewed and have no renewal file open yet.
+    """
+    renewed = (
+        select(ProcessingFile.renewal_of_file_id)
+        .where(
+            ProcessingFile.renewal_of_file_id.is_not(None),
+            ProcessingFile.status.not_in(NOT_RENEWABLE),
+        )
+        .scalar_subquery()
+    )
+    query = (
+        select(Applicant)
+        .join(ProcessingFile, ProcessingFile.id == Applicant.file_id)
+        .where(
+            ProcessingFile.organization_id == organization_id,
+            ProcessingFile.status.not_in(NOT_RENEWABLE),
+            ProcessingFile.id.not_in(renewed),
+            Applicant.is_included.is_(True),
+            Applicant.valid_until.is_not(None),
+            Applicant.valid_until <= today + timedelta(days=days),
+        )
+        .order_by(Applicant.valid_until, Applicant.sort_order)
+    )
+    if file_ids is not None:
+        query = query.where(ProcessingFile.id.in_(file_ids))
+    due: dict[uuid.UUID, list[Applicant]] = defaultdict(list)
+    for applicant in (await session.scalars(query)).all():
+        due[applicant.file_id].append(applicant)
+    return due
+
+
+async def _renewal_wants(
+    session: AsyncSession,
+    org: Organization,
+    now: datetime,
+    file_ids: list[uuid.UUID] | None,
+) -> list[Want]:
+    """Renewal reminders (90/60/30 days) for files not yet renewed."""
+    today = local_date(now)
+    due = await renewal_due(session, org.id, today, RENEWAL_DAYS[0], file_ids)
+    if not due:
+        return []
+    files = {
+        f.id: f
+        for f in (
+            await session.scalars(select(ProcessingFile).where(ProcessingFile.id.in_(list(due))))
+        )
+        .unique()
+        .all()
+    }
+    people = _People(session, org.id)
+    wants: list[Want] = []
+    for file_id, applicants in due.items():
+        file = files[file_id]
+        first = applicants[0].valid_until
+        assert first is not None  # noqa: S101 - filtered in the query
+        days_left = (first - today).days
+        step = next(d for d in reversed(RENEWAL_DAYS) if days_left <= d)
+        names = ", ".join(f"{a.full_name} ({a.valid_until:%d %b %Y})" for a in applicants[:4]) + (
+            f" and {len(applicants) - 4} more" if len(applicants) > 4 else ""
+        )
+        when = f"expired {_days(-days_left)} ago" if days_left < 0 else _due_text(days_left)
+        body = f"{file.file_number} · {file.client_name} · valid until: {names}"
+        base = f"renewal:{file.id}:{first.isoformat()}"
+        recipients = await people.case_manager(file)
+        if file.sales_owner_user_id:
+            recipients = [*recipients, file.sales_owner_user_id]
+        level = "red" if step == RENEWAL_DAYS[-1] else "amber"
+        for person in dict.fromkeys(recipients):
+            wants.append(
+                Want(
+                    f"{base}:{step}:{person}",
+                    file,
+                    person,
+                    "renewal",
+                    level,
+                    0,
+                    f"Renewal {when}",
+                    body,
+                    "applicants",
+                )
+            )
+        if step == RENEWAL_DAYS[-1]:
+            for person in dict.fromkeys(await people.heads(file.office_id)):
+                wants.append(
+                    Want(
+                        f"{base}:hop:{person}",
+                        file,
+                        person,
+                        "renewal_hop",
+                        "red",
+                        1,
+                        f"Escalated: renewal {when}, no renewal file",
+                        body,
+                        "applicants",
+                    )
+                )
+    return wants
 
 
 # --- Delivery (email and phones) -------------------------------------------------------------

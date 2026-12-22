@@ -117,6 +117,19 @@ class PartnerReportRow(BaseModel):
     received: Decimal | None
 
 
+class RenewalWindowRow(BaseModel):
+    """Files due for renewal (from today), by programme; not yet renewed.
+
+    ``within_60`` includes ``within_30``, and ``within_90`` includes both.
+    """
+
+    name: str
+    expired: int = 0
+    within_30: int = 0
+    within_60: int = 0
+    within_90: int = 0
+
+
 class ReportOption(BaseModel):
     """A programme or office to filter by."""
 
@@ -143,6 +156,8 @@ class ProcessingReport(BaseModel):
     workload: list[WorkloadRow]
     money: Money | None
     partners: list[PartnerReportRow]
+    renewals: list[RenewalWindowRow] = Field(default_factory=list)
+    """Renewals due in the next 30/60/90 days (and expired), first row "All programmes"."""
     can_export: bool
 
 

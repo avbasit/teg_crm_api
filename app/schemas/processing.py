@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.common import ApiModel
+from app.schemas.processing_renewals import CompanyRef, RenewalInfo
 from app.schemas.users import UserRef
 
 FileStatus = Literal[
@@ -262,6 +263,8 @@ class ApplicantOut(BaseModel):
     passport_warning: bool
     """The passport expires sooner than the programme's minimum validity."""
     is_included: bool
+    valid_until: date | None = None
+    """When the visa, residence card or passport issued to them expires (renewals)."""
 
 
 class ReferenceOut(BaseModel):
@@ -312,6 +315,12 @@ class FileAllowed(BaseModel):
     """See the KYC tab (``processing.kyc`` view)."""
     archive: bool = False
     """Archive offline (P8): a completed, refused or withdrawn file, by those who close files."""
+    valid_until: bool = False
+    """Set applicants' valid-until dates (also on a completed file)."""
+    renewal: bool = False
+    """Open a renewal file (completed, or at a Renewal due stage; none open yet)."""
+    company: bool = False
+    """Link the file to a company from Business Formation."""
 
 
 ConsentMethod = Literal["signed_form", "email", "portal", "other"]
@@ -376,6 +385,10 @@ class FileDetail(FileListItem):
     payment_gates: list[PaymentGate]
     """Stages waiting for payments (labels only; amounts are on the Payments tab)."""
     kyc: KycSummary
+    renewal: RenewalInfo | None = None
+    needs_company: bool = False
+    """The programme needs a company (Business Formation)."""
+    company: CompanyRef | None = None
     allowed: FileAllowed
 
 

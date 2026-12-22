@@ -120,6 +120,8 @@ class ProcessingFile(UuidPrimaryKeyMixin, TimestampMixin, Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     archived_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
     archived_documents: Mapped[int | None] = mapped_column(Integer)
+    renewal_of_file_id: Mapped[uuid.UUID | None] = _fk("processing_files.id", ondelete="SET NULL")
+    business_entity_id: Mapped[uuid.UUID | None] = _fk("business_entities.id", ondelete="SET NULL")
 
     program: Mapped[Program] = relationship(lazy="joined")
     route: Mapped[ProgramRoute | None] = relationship(lazy="joined")
@@ -167,6 +169,8 @@ class Applicant(UuidPrimaryKeyMixin, TimestampMixin, Base):
     """Encrypted at rest; search with ``passport_hash``."""
     passport_hash: Mapped[str | None] = mapped_column(Text)
     passport_expiry: Mapped[date | None] = mapped_column(Date)
+    valid_until: Mapped[date | None] = mapped_column(Date)
+    """When the visa, residence card or passport issued to them expires (renewals)."""
     is_included: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0)
     drive_folder_id: Mapped[str | None] = mapped_column(Text)
