@@ -175,6 +175,12 @@ class CalendarStatusOut(BaseModel):
     connected_at: datetime | None
     connected_by: UserRef | None
     client_id: str | None = Field(description="Paste into domain-wide delegation.")
+    service_account: str | None = Field(
+        description="The service account's email (after @: the Google Cloud project)."
+    )
+    project_id: str | None = Field(
+        description="The Google Cloud project where the Calendar API must be on."
+    )
     scope: str
     pending: int = Field(description="Follow-ups waiting to reach the calendar.")
     failing: int = Field(description="Of those, how many failed the last try.")

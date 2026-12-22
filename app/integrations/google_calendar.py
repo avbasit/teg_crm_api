@@ -11,6 +11,7 @@ Tests and local runs use :class:`FakeCalendar` (in memory), chosen by :func:`get
 """
 
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -64,6 +65,8 @@ class CalendarApi(Protocol):
 
     @property
     def client_id(self) -> str | None: ...  # noqa: D102
+    @property
+    def service_account(self) -> str | None: ...  # noqa: D102
     async def create_calendar(self, account: str, name: str, time_zone: str) -> str: ...  # noqa: D102
     async def calendar_exists(self, account: str, calendar_id: str) -> bool: ...  # noqa: D102
     async def insert_event(  # noqa: D102
@@ -104,6 +107,27 @@ def _send(notify: bool) -> dict[str, str]:
     return {"sendUpdates": "all" if notify else "none"}
 
 
+def api_disabled_message(text: str) -> str:
+    """Say which Google Cloud project needs the Calendar API, with Google's own link."""
+    project = re.search(r"project[= ](\d+)", text)
+    number = project.group(1) if project else None
+    link = (
+        f"https://console.cloud.google.com/apis/library/calendar-json.googleapis.com?project={number}"
+        if number
+        else None
+    )
+    where = f"project {number}" if number else "the service account's Google Cloud project"
+    message = (
+        f"The Google Calendar API is turned off in {where} (the project the CRM's service "
+        "account key belongs to)."
+    )
+    if link:
+        message += f" Open {link} and choose Enable, then wait 2-5 minutes and try again."
+    else:
+        message += " Turn it on in APIs & Services › Library › Google Calendar API."
+    return message
+
+
 class GoogleCalendar:
     """Calendar v3 over HTTPS, as a Workspace user (domain-wide delegation)."""
 
@@ -129,6 +153,11 @@ class GoogleCalendar:
     def client_id(self) -> str | None:
         """The service account's client ID (pasted into domain-wide delegation)."""
         return self._client_id
+
+    @property
+    def service_account(self) -> str | None:
+        """The service account's email; its domain names the Google Cloud project."""
+        return self._email
 
     async def _access_token(self, account: str) -> str:
         cached = self._tokens.get(account.lower())
@@ -198,11 +227,10 @@ class GoogleCalendar:
             raise EventGoneError("Not found in Google Calendar.")
         if response.status_code == 409:
             raise EventExistsError("The event is already in Google Calendar.")
-        if response.status_code == 403 and "accessNotConfigured" in response.text:
-            raise CalendarError(
-                "The Google Calendar API is turned off in the Google Cloud project: "
-                "turn it on (APIs & Services › Library › Google Calendar API)."
-            )
+        if response.status_code == 403 and (
+            "accessNotConfigured" in response.text or "SERVICE_DISABLED" in response.text
+        ):
+            raise CalendarError(api_disabled_message(response.text))
         if response.status_code >= 400:
             raise CalendarError(
                 f"Calendar {method} failed ({response.status_code}): {response.text[:200]}"
@@ -286,6 +314,11 @@ class FakeCalendar:
     def client_id(self) -> str | None:
         """A made-up client ID."""
         return "000000000000000000000"
+
+    @property
+    def service_account(self) -> str | None:
+        """A made-up service account."""
+        return "crm-drive@example-project.iam.gserviceaccount.com"
 
     def _check(self) -> None:
         if self.fail:

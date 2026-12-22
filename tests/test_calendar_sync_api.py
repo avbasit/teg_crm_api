@@ -70,6 +70,8 @@ async def test_follow_ups_reach_the_assignees_calendar(client, make_user, db_ses
         card = (await client.get("/api/v1/integrations/google-calendar")).json()
         assert card["connected"] is False and card["client_id"] and card["configured"]
         assert "calendar" in card["scope"]
+        assert card["service_account"].endswith(".iam.gserviceaccount.com")
+        assert card["project_id"] == "example-project"
 
         bad = await client.put(
             "/api/v1/integrations/google-calendar", json={"account": "not an email"}

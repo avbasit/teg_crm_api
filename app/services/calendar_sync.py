@@ -325,10 +325,13 @@ async def status(session: AsyncSession, current: CurrentUser) -> CalendarStatusO
     stored = (org.settings or {}).get(SETTINGS_KEY) or {}
     config = read_config(org)
     try:
-        client_id = get_calendar().client_id
-        configured = True
+        client = get_calendar()
+        client_id, service_account, configured = client.client_id, client.service_account, True
     except CalendarNotConfiguredError:
-        client_id, configured = None, False
+        client_id, service_account, configured = None, None, False
+    project_id = None
+    if service_account and service_account.endswith(".iam.gserviceaccount.com"):
+        project_id = service_account.split("@", 1)[1].removesuffix(".iam.gserviceaccount.com")
     counts = (
         await session.execute(
             select(
@@ -376,6 +379,8 @@ async def status(session: AsyncSession, current: CurrentUser) -> CalendarStatusO
         connected_at=stored.get("connected_at") if config else None,
         connected_by=UserRef.model_validate(connected_by) if connected_by else None,
         client_id=client_id,
+        service_account=service_account,
+        project_id=project_id,
         scope=SCOPE,
         pending=counts[0],
         failing=counts[1],
