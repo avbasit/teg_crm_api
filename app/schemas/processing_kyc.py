@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.processing import ConsentMethod, ConsentOut, FileStatus, Relationship
+from app.schemas.processing import FileStatus, Relationship
 from app.schemas.users import UserRef
 
 CheckResult = Literal["clear", "match", "skipped"]
@@ -135,15 +135,13 @@ class FileKyc(BaseModel):
     file_status: FileStatus
     applicants: list[KycApplicant]
     blockers: list[str]
-    consent: ConsentOut | None
-    consent_form_version: int | None
     staff: list[UserRef]
     """Who can be named as the checker."""
     allowed: KycAllowed
 
 
 class ReasonIn(BaseModel):
-    """A reason (returning a record, withdrawing consent)."""
+    """A reason (returning a record)."""
 
     reason: str = Field(min_length=1, max_length=1000)
 
@@ -225,54 +223,3 @@ class CompliancePack(BaseModel):
     index_url: str
     """API path of the index PDF."""
     items: list[PackItem]
-
-
-# --- Consent ----------------------------------------------------------------------------------
-
-
-class ConsentIn(BaseModel):
-    """Record the client's consent."""
-
-    on: date
-    version: int = Field(gt=0)
-    method: ConsentMethod
-    notes: str | None = Field(default=None, max_length=1000)
-
-    @field_validator("notes")
-    @classmethod
-    def _notes(cls, value: str | None) -> str | None:
-        return _clean(value)
-
-
-class ConsentFormOut(BaseModel):
-    """A version of the consent form."""
-
-    id: uuid.UUID
-    version: int
-    title: str
-    body: str
-    published_at: datetime | None
-    published_by: UserRef | None
-    updated_at: datetime
-
-
-class ConsentFormIn(BaseModel):
-    """The text of the draft consent form."""
-
-    title: str = Field(min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=20000)
-
-    @field_validator("title", "body")
-    @classmethod
-    def _text(cls, value: str) -> str:
-        text = value.strip()
-        if not text:
-            raise ValueError("This can't be empty.")
-        return text
-
-
-class ConsentForms(BaseModel):
-    """All versions of the consent form, newest first."""
-
-    forms: list[ConsentFormOut]
-    can_edit: bool

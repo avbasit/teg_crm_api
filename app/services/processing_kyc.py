@@ -1,4 +1,4 @@
-"""Processing P6: KYC/AML records per applicant, the compliance gate, compliance pack, consent.
+"""Processing P6: KYC/AML records per applicant, the compliance gate and compliance pack.
 
 Decided 21 Dec 2026:
 - One Compliance Officer for all offices approves records (``processing.kyc`` A).
@@ -8,8 +8,9 @@ Decided 21 Dec 2026:
   match, or skipped with a reason. Evidence (screenshots, reports) can be uploaded.
 - A file can't go to Submitted until every included applicant aged 18 or over (or with no date
   of birth) has an approved record (PR-K2). Editing an approved record sends it back to open.
-- Consent (PR-DP2) is recorded on the client's contact against a published consent form
-  version. It is shown as a warning, not a gate.
+
+Decided 22 Dec 2026: no consent form in the CRM. Consent is part of the agreement the client
+signs, so it isn't recorded twice.
 """
 
 import uuid
@@ -20,17 +21,15 @@ from pathlib import PurePath
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import forbidden, invalid, not_found
 from app.integrations.drive import DriveError, get_drive
 from app.models.identity import Role, RoleMenuPermission, User
-from app.models.leads import Contact
 from app.models.processing import (
     Applicant,
-    ConsentForm,
     DocumentVersion,
     FileActivity,
     FileDocument,
@@ -39,14 +38,10 @@ from app.models.processing import (
     ProcessingFile,
 )
 from app.repositories.audit_repository import add_audit_log, log_document_view
-from app.schemas.processing import ConsentOut, KycSummary
+from app.schemas.processing import KycSummary
 from app.schemas.processing_documents import DocumentUploadStart
 from app.schemas.processing_kyc import (
     CompliancePack,
-    ConsentFormIn,
-    ConsentFormOut,
-    ConsentForms,
-    ConsentIn,
     FileKyc,
     KycAllowed,
     KycApplicant,
@@ -72,10 +67,8 @@ from app.services.processing_service import (
     get_file,
     not_archived,
 )
-from app.services.processing_service import MENU as FILES
 
 MENU = "processing.kyc"
-CONSENT_MENU = "settings.consent"
 ADULT_AGE = 18
 CHECKS = (
     ("pep", "PEP check"),
@@ -98,12 +91,6 @@ FIELDS = (
     "checked_on",
 )
 WAITING = ("review", "director")
-METHOD_LABEL = {
-    "signed_form": "Signed form",
-    "email": "By email",
-    "portal": "Online",
-    "other": "Other",
-}
 
 
 # --- Rights ----------------------------------------------------------------------------------
@@ -265,32 +252,6 @@ async def gate(session: AsyncSession, file: ProcessingFile) -> list[str]:
     )
 
 
-async def latest_form_version(session: AsyncSession, organization_id: uuid.UUID) -> int | None:
-    """The newest published consent form version."""
-    return await session.scalar(
-        select(func.max(ConsentForm.version)).where(
-            ConsentForm.organization_id == organization_id,
-            ConsentForm.published_at.is_not(None),
-        )
-    )
-
-
-async def consent_of(session: AsyncSession, file: ProcessingFile) -> ConsentOut | None:
-    """The client's recorded consent."""
-    contact = await session.get(Contact, file.contact_id) if file.contact_id else None
-    if contact is None or contact.consent_on is None:
-        return None
-    users = await _users(session, [contact.consent_by_user_id])
-    return ConsentOut(
-        on=contact.consent_on,
-        version=int(contact.consent_version or 0),
-        method=contact.consent_method,  # type: ignore[arg-type]
-        notes=contact.consent_notes,
-        recorded_by=_ref(users, contact.consent_by_user_id),
-        recorded_at=contact.consent_recorded_at,
-    )
-
-
 async def summary(
     session: AsyncSession, file: ProcessingFile, applicants: list[Applicant]
 ) -> KycSummary:
@@ -304,8 +265,6 @@ async def summary(
         approved=states.count("approved"),
         waiting=sum(1 for s in states if s in WAITING),
         blockers=blockers_of(applicants, records, on),
-        consent=await consent_of(session, file),
-        consent_form_version=await latest_form_version(session, file.organization_id),
     )
 
 
@@ -457,8 +416,6 @@ async def _file_kyc(session: AsyncSession, current: CurrentUser, file: Processin
             for a in applicants
         ],
         blockers=blockers_of(applicants, records, on),
-        consent=await consent_of(session, file),
-        consent_form_version=await latest_form_version(session, file.organization_id),
         staff=[UserRef.model_validate(u) for u in staff],
         allowed=KycAllowed(
             edit=can_edit(current) and is_open,
@@ -1146,7 +1103,6 @@ async def pack_index(session: AsyncSession, current: CurrentUser, file_id: uuid.
                 ),
             )
         )
-    consent = await consent_of(session, file)
     return kyc_pdf.pack_index(
         kyc_pdf.PackFile(
             number=file.file_number,
@@ -1158,12 +1114,6 @@ async def pack_index(session: AsyncSession, current: CurrentUser, file_id: uuid.
             opened=file.opened_at,
             agent_of_record=file.agent_of_record,
             case_manager=name(file.case_manager_user_id),
-            consent=None
-            if consent is None
-            else (
-                f"{consent.on:%d %b %Y}, form version {consent.version}, "
-                f"{METHOD_LABEL.get(consent.method, consent.method).lower()}"
-            ),
             generated_by=current.user.full_name,
             generated_at=now_utc(),
         ),
@@ -1180,248 +1130,4 @@ async def pack_index(session: AsyncSession, current: CurrentUser, file_id: uuid.
             )
             for d in await _pack_documents(session, file)
         ],
-    )
-
-
-# --- Consent ---------------------------------------------------------------------------------
-
-
-async def _contact(session: AsyncSession, file: ProcessingFile) -> Contact:
-    contact = await session.get(Contact, file.contact_id) if file.contact_id else None
-    if contact is None:
-        raise invalid("no_contact", "This file isn't linked to a client contact.")
-    return contact
-
-
-def _require_file_edit(current: CurrentUser, file: ProcessingFile) -> None:
-    if not (current.can(FILES, "edit") or can_edit(current)):
-        raise forbidden("You can view this file but not change it.")
-    _open_file(file)
-
-
-async def record_consent(
-    session: AsyncSession,
-    request: Request,
-    current: CurrentUser,
-    file_id: uuid.UUID,
-    body: ConsentIn,
-) -> KycSummary:
-    """Record the client's consent on their contact."""
-    file = await get_file(session, current, file_id)
-    _require_file_edit(current, file)
-    form = await session.scalar(
-        select(ConsentForm).where(
-            ConsentForm.organization_id == current.organization_id,
-            ConsentForm.version == body.version,
-        )
-    )
-    if form is None or form.published_at is None:
-        raise invalid("consent_form", "Choose a published version of the consent form.")
-    if body.on > today():
-        raise invalid("future_date", "The consent date can't be in the future.")
-    contact = await _contact(session, file)
-    before = contact.consent_version
-    contact.consent_on, contact.consent_version = body.on, body.version
-    contact.consent_method, contact.consent_notes = body.method, body.notes
-    contact.consent_by_user_id, contact.consent_recorded_at = current.user.id, now_utc()
-    session.add(
-        _activity(
-            file,
-            current,
-            "consent_recorded",
-            meta={"version": body.version, "on": body.on.isoformat(), "method": body.method},
-        )
-    )
-    add_audit_log(
-        session,
-        organization_id=current.organization_id,
-        actor_user_id=current.user.id,
-        entity_type="contact",
-        entity_id=contact.id,
-        action="consent_recorded",
-        changes={
-            "version": [before, body.version],
-            "on": body.on.isoformat(),
-            "method": body.method,
-            "file": file.file_number,
-        },
-        request=request,
-    )
-    await session.commit()
-    return await summary(session, file, await _applicants(session, file.id))
-
-
-async def withdraw_consent(
-    session: AsyncSession,
-    request: Request,
-    current: CurrentUser,
-    file_id: uuid.UUID,
-    reason: str,
-) -> KycSummary:
-    """Clear the client's consent (withdrawn, or recorded by mistake)."""
-    file = await get_file(session, current, file_id)
-    _require_file_edit(current, file)
-    contact = await _contact(session, file)
-    if contact.consent_on is None:
-        raise invalid("no_consent", "No consent is recorded for this client.")
-    before = {"on": contact.consent_on.isoformat(), "version": contact.consent_version}
-    contact.consent_on, contact.consent_version, contact.consent_method = None, None, None
-    contact.consent_notes, contact.consent_by_user_id, contact.consent_recorded_at = (
-        None,
-        None,
-        None,
-    )
-    session.add(_activity(file, current, "consent_withdrawn", body=reason, meta=before))
-    add_audit_log(
-        session,
-        organization_id=current.organization_id,
-        actor_user_id=current.user.id,
-        entity_type="contact",
-        entity_id=contact.id,
-        action="consent_withdrawn",
-        changes={**before, "reason": reason, "file": file.file_number},
-        request=request,
-    )
-    await session.commit()
-    return await summary(session, file, await _applicants(session, file.id))
-
-
-async def consent_pdf(session: AsyncSession, current: CurrentUser, file_id: uuid.UUID) -> bytes:
-    """The newest consent form (published, else the draft) with the client's names filled in."""
-    file = await get_file(session, current, file_id)
-    form = await session.scalar(
-        select(ConsentForm)
-        .where(
-            ConsentForm.organization_id == current.organization_id,
-            ConsentForm.published_at.is_not(None),
-        )
-        .order_by(ConsentForm.version.desc())
-        .limit(1)
-    ) or await _newest_form(session, current.organization_id)
-    if form is None:
-        raise not_found("Consent form")
-    members = [
-        a.full_name
-        for a in await _applicants(session, file.id)
-        if a.is_included and a.relationship_ != "main"
-    ]
-    return kyc_pdf.consent_form(
-        form.title,
-        form.body,
-        form.version,
-        draft=form.published_at is None,
-        client=file.client_name,
-        members=members,
-        reference=file.file_number,
-    )
-
-
-# --- Consent form versions (Settings) --------------------------------------------------------
-
-
-async def _newest_form(session: AsyncSession, organization_id: uuid.UUID) -> ConsentForm | None:
-    return await session.scalar(
-        select(ConsentForm)
-        .where(ConsentForm.organization_id == organization_id)
-        .order_by(ConsentForm.version.desc())
-        .limit(1)
-        .execution_options(populate_existing=True)
-    )
-
-
-async def forms(session: AsyncSession, current: CurrentUser) -> ConsentForms:
-    """All consent form versions, newest first."""
-    rows = (
-        await session.scalars(
-            select(ConsentForm)
-            .where(ConsentForm.organization_id == current.organization_id)
-            .order_by(ConsentForm.version.desc())
-            .execution_options(populate_existing=True)
-        )
-    ).all()
-    users = await _users(session, [r.published_by_user_id for r in rows])
-    return ConsentForms(
-        forms=[
-            ConsentFormOut(
-                id=r.id,
-                version=r.version,
-                title=r.title,
-                body=r.body,
-                published_at=r.published_at,
-                published_by=_ref(users, r.published_by_user_id),
-                updated_at=r.updated_at,
-            )
-            for r in rows
-        ],
-        can_edit=current.can(CONSENT_MENU, "edit"),
-    )
-
-
-async def save_draft(
-    session: AsyncSession, request: Request, current: CurrentUser, body: ConsentFormIn
-) -> ConsentForms:
-    """Change the draft, or start a new draft version after the newest published one."""
-    _require(current.can(CONSENT_MENU, "edit"), "You can read the consent form but not change it.")
-    newest = await _newest_form(session, current.organization_id)
-    if newest is not None and newest.published_at is None:
-        form = newest
-        form.title, form.body = body.title, body.body
-    else:
-        form = ConsentForm(
-            organization_id=current.organization_id,
-            version=(newest.version + 1) if newest else 1,
-            title=body.title,
-            body=body.body,
-            created_by_user_id=current.user.id,
-        )
-        session.add(form)
-    add_audit_log(
-        session,
-        organization_id=current.organization_id,
-        actor_user_id=current.user.id,
-        entity_type="consent_form",
-        entity_id=form.id,
-        action="consent_form_saved",
-        changes={"version": form.version},
-        request=request,
-    )
-    await session.commit()
-    return await forms(session, current)
-
-
-async def publish_draft(
-    session: AsyncSession, request: Request, current: CurrentUser
-) -> ConsentForms:
-    """Publish the draft: staff record consent against it from now on (it can't change)."""
-    _require(current.can(CONSENT_MENU, "edit"), "You can read the consent form but not change it.")
-    newest = await _newest_form(session, current.organization_id)
-    if newest is None or newest.published_at is not None:
-        raise invalid("no_draft", "There is no draft to publish.")
-    newest.published_at, newest.published_by_user_id = now_utc(), current.user.id
-    add_audit_log(
-        session,
-        organization_id=current.organization_id,
-        actor_user_id=current.user.id,
-        entity_type="consent_form",
-        entity_id=newest.id,
-        action="consent_form_published",
-        changes={"version": newest.version},
-        request=request,
-    )
-    await session.commit()
-    return await forms(session, current)
-
-
-async def form_pdf(session: AsyncSession, current: CurrentUser, version: int) -> bytes:
-    """A blank printable copy of one version."""
-    form = await session.scalar(
-        select(ConsentForm).where(
-            ConsentForm.organization_id == current.organization_id,
-            ConsentForm.version == version,
-        )
-    )
-    if form is None:
-        raise not_found("Consent form")
-    return kyc_pdf.consent_form(
-        form.title, form.body, form.version, draft=form.published_at is None
     )

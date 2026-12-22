@@ -5,7 +5,7 @@ rest keep their database defaults.
 """
 
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -13,12 +13,10 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Computed,
-    Date,
     DateTime,
     ForeignKey,
     Integer,
     Numeric,
-    SmallInteger,
     Text,
     func,
 )
@@ -120,15 +118,6 @@ class Contact(UuidPrimaryKeyMixin, TimestampMixin, Base):
     phone_e164: Mapped[str | None] = mapped_column(Text)
     email: Mapped[str | None] = mapped_column(CITEXT)
     city: Mapped[str | None] = mapped_column(Text)
-    consent_on: Mapped[date | None] = mapped_column(Date)
-    """When the client consented to processing and sharing with authorities (PR-DP2)."""
-    consent_version: Mapped[int | None] = mapped_column(SmallInteger)
-    consent_method: Mapped[str | None] = mapped_column(Text)
-    consent_notes: Mapped[str | None] = mapped_column(Text)
-    consent_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id")
-    )
-    consent_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LeadLabel(Base):

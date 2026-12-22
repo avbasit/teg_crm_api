@@ -3,7 +3,7 @@
 Who (decided 22 Dec 2026): a Super Admin or the Compliance Officer (first or second role).
 It starts from a lead and covers the person behind it (their contact record):
 
-* the contact (with consent), every lead of the contact, their activities and tasks;
+* the contact, every lead of the contact, their activities and tasks;
 * the processing files they are on, their applicant records, file notes, KYC records;
 * the documents uploaded for them (and the documents of the whole application on files where
   they are the client), KYC evidence, and payment proofs (only for someone who sees payments);
@@ -398,10 +398,6 @@ async def workbook(
             ["Phone", c.phone_e164 if c else person.leads[0].phone_e164],
             ["Email", c.email if c else person.leads[0].email],
             ["City", c.city if c else person.leads[0].city],
-            ["Consent given on", c.consent_on if c else None],
-            ["Consent form version", c.consent_version if c else None],
-            ["Consent method", c.consent_method if c else None],
-            ["Consent notes", c.consent_notes if c else None],
         ],
     )
     sheet(

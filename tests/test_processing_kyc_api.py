@@ -1,4 +1,4 @@
-"""Processing P6: KYC/AML records, the compliance gate, hold, pack and client consent."""
+"""Processing P6: KYC/AML records, the compliance gate, hold and pack."""
 
 from datetime import date, timedelta
 
@@ -55,7 +55,7 @@ def test_adults_and_what_is_missing():
 
 @pytest.mark.anyio
 @pytest.mark.live_db
-async def test_kyc_records_gate_hold_pack_and_consent(client, make_user, drive):  # noqa: F811
+async def test_kyc_records_gate_hold_and_pack(client, make_user, drive):  # noqa: F811
     admin = await make_user("super_admin")
     head = await make_user("head_of_processing")
     manager = await make_user("case_manager")
@@ -241,46 +241,7 @@ async def test_kyc_records_gate_hold_pack_and_consent(client, make_user, drive):
     )
     assert "compliance_pack_exported" in [r["action"] for r in audit.json()["items"]], audit.text
 
-    # Consent: only against a published form; recorded on the client's contact.
-    await sign_in(client, manager)
-    detail = (await client.get(base)).json()
-    assert detail["kyc"]["consent"] is None
-    printed = await client.get(f"{base}/consent-form.pdf")
-    assert printed.status_code == 200 and printed.content.startswith(b"%PDF")
-    await sign_in(client, admin)
-    forms = (await client.get("/api/v1/settings/consent-forms")).json()
-    if forms["forms"][0]["published_at"] is None:
-        draft = forms["forms"][0]["version"]
-        unpublished = await client.post(
-            f"{base}/consent",
-            json={"on": today().isoformat(), "version": draft, "method": "signed_form"},
-        )
-        assert unpublished.status_code == 422 and unpublished.json()["code"] == "consent_form"
-    else:
-        saved = await client.put(
-            "/api/v1/settings/consent-forms/draft",
-            json={"title": "Consent", "body": "1. Test\nText"},
-        )
-        assert saved.json()["forms"][0]["published_at"] is None
-    published = await client.post("/api/v1/settings/consent-forms/draft/publish", json={})
-    assert published.status_code == 200, published.text
-    version = published.json()["forms"][0]["version"]
-    again = await client.post("/api/v1/settings/consent-forms/draft/publish", json={})
-    assert again.json()["code"] == "no_draft"
-    await sign_in(client, manager)
-    assert (await client.get(base)).json()["kyc"]["consent_form_version"] == version
-    future = await client.post(
-        f"{base}/consent",
-        json={"on": (today() + timedelta(days=1)).isoformat(), "version": version,
-              "method": "signed_form"},
-    )  # fmt: skip
-    assert future.status_code == 422
-    recorded = await client.post(
-        f"{base}/consent",
-        json={"on": today().isoformat(), "version": version, "method": "signed_form"},
-    )
-    assert recorded.status_code == 200, recorded.text
-    assert recorded.json()["consent"]["version"] == version
-    assert recorded.json()["consent"]["recorded_by"]["id"] == str(manager.id)
-    withdrawn = await client.post(f"{base}/consent/withdraw", json={"reason": "Client asked"})
-    assert withdrawn.json()["consent"] is None
+    # No consent form in the CRM (22 Dec 2026): it is part of the client's agreement.
+    assert "consent" not in (await client.get(base)).json()["kyc"]
+    gone = await client.get("/api/v1/settings/consent-forms")
+    assert gone.status_code in (404, 405)

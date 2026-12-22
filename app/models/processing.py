@@ -506,17 +506,3 @@ class KycEvidence(UuidPrimaryKeyMixin, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     uploaded_by: Mapped[User | None] = relationship(lazy="joined")
-
-
-class ConsentForm(UuidPrimaryKeyMixin, TimestampMixin, Base):
-    """A version of the client consent form (a draft until published)."""
-
-    __tablename__ = "consent_forms"
-
-    organization_id: Mapped[uuid.UUID] = _fk("organizations.id")
-    version: Mapped[int] = mapped_column(SmallInteger)
-    title: Mapped[str] = mapped_column(Text)
-    body: Mapped[str] = mapped_column(Text)
-    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    published_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")
-    created_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id")

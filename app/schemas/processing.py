@@ -323,20 +323,6 @@ class FileAllowed(BaseModel):
     """Link the file to a company from Business Formation."""
 
 
-ConsentMethod = Literal["signed_form", "email", "portal", "other"]
-
-
-class ConsentOut(BaseModel):
-    """The client's recorded consent (PR-DP2)."""
-
-    on: date
-    version: int
-    method: ConsentMethod
-    notes: str | None
-    recorded_by: UserRef | None
-    recorded_at: datetime | None
-
-
 class KycSummary(BaseModel):
     """KYC progress on a file (counts only; the records are on the KYC tab)."""
 
@@ -347,9 +333,6 @@ class KycSummary(BaseModel):
     """With the Compliance Officer or a Super Admin."""
     blockers: list[str]
     """What stops the file going to Submitted."""
-    consent: ConsentOut | None
-    consent_form_version: int | None
-    """The newest published consent form (None while there is only a draft)."""
 
 
 class DocumentProgress(BaseModel):

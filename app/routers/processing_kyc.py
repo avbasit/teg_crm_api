@@ -1,4 +1,4 @@
-"""Processing P6: KYC/AML records, the Compliance page, compliance pack and client consent."""
+"""Processing P6: KYC/AML records, the Compliance page, compliance pack."""
 
 import uuid
 from typing import Annotated
@@ -11,13 +11,9 @@ from app.core.database import DbSession
 from app.dependencies import CurrentUserDep, RequirePermission
 from app.routers.partner import file_response
 from app.schemas.common import ErrorResponse
-from app.schemas.processing import KycSummary
 from app.schemas.processing_documents import DocumentUploadStart
 from app.schemas.processing_kyc import (
     CompliancePack,
-    ConsentFormIn,
-    ConsentForms,
-    ConsentIn,
     FileKyc,
     KycIn,
     KycQueue,
@@ -26,8 +22,7 @@ from app.schemas.processing_kyc import (
     ReasonIn,
 )
 from app.services import processing_kyc
-from app.services.processing_kyc import CONSENT_MENU, MENU
-from app.services.processing_service import MENU as FILES
+from app.services.processing_kyc import MENU
 
 router = APIRouter(tags=["processing"], responses={403: {"model": ErrorResponse}})
 
@@ -40,7 +35,6 @@ ERRORS: dict[int | str, dict[str, object]] = {
 VIEW = RequirePermission(MENU, "view")
 EDIT = RequirePermission(MENU, "edit")
 EXPORT = RequirePermission(MENU, "export")
-FILE_VIEW = RequirePermission(FILES, "view")
 
 
 # --- KYC records ---------------------------------------------------------------------------
@@ -53,7 +47,7 @@ FILE_VIEW = RequirePermission(FILES, "view")
     dependencies=[VIEW],
 )
 async def file_kyc(file_id: uuid.UUID, current: CurrentUserDep, session: DbSession) -> FileKyc:
-    """The KYC tab: each applicant's record, what blocks Submitted, and the client's consent."""
+    """The KYC tab: each applicant's record, and what blocks Submitted."""
     return await processing_kyc.file_kyc(session, current, file_id)
 
 
@@ -226,100 +220,3 @@ async def compliance_pack_index(
     """The pack's index: the file, each applicant's KYC record and the documents."""
     pdf = await processing_kyc.pack_index(session, current, file_id)
     return file_response("00 Index.pdf", "application/pdf", pdf)
-
-
-# --- Consent -------------------------------------------------------------------------------
-
-
-@router.post(
-    "/processing/files/{file_id}/consent",
-    response_model=KycSummary,
-    responses=ERRORS,
-    dependencies=[FILE_VIEW],
-)
-async def record_consent(
-    file_id: uuid.UUID,
-    body: ConsentIn,
-    request: Request,
-    current: CurrentUserDep,
-    session: DbSession,
-) -> KycSummary:
-    """Record the client's consent (on their contact, so it covers all their files)."""
-    return await processing_kyc.record_consent(session, request, current, file_id, body)
-
-
-@router.post(
-    "/processing/files/{file_id}/consent/withdraw",
-    response_model=KycSummary,
-    responses=ERRORS,
-    dependencies=[FILE_VIEW],
-)
-async def withdraw_consent(
-    file_id: uuid.UUID,
-    body: ReasonIn,
-    request: Request,
-    current: CurrentUserDep,
-    session: DbSession,
-) -> KycSummary:
-    """Clear the client's consent (withdrawn, or recorded by mistake)."""
-    return await processing_kyc.withdraw_consent(session, request, current, file_id, body.reason)
-
-
-@router.get(
-    "/processing/files/{file_id}/consent-form.pdf",
-    responses=ERRORS,
-    dependencies=[FILE_VIEW],
-)
-async def file_consent_form(
-    file_id: uuid.UUID, current: CurrentUserDep, session: DbSession
-) -> Response:
-    """The consent form to print and sign, with the client's names filled in."""
-    pdf = await processing_kyc.consent_pdf(session, current, file_id)
-    return file_response("Consent form.pdf", "application/pdf", pdf)
-
-
-@router.get(
-    "/settings/consent-forms",
-    response_model=ConsentForms,
-    dependencies=[RequirePermission(CONSENT_MENU, "view")],
-)
-async def consent_forms(current: CurrentUserDep, session: DbSession) -> ConsentForms:
-    """All versions of the consent form, newest first."""
-    return await processing_kyc.forms(session, current)
-
-
-@router.put(
-    "/settings/consent-forms/draft",
-    response_model=ConsentForms,
-    responses=ERRORS,
-    dependencies=[RequirePermission(CONSENT_MENU, "edit")],
-)
-async def save_consent_draft(
-    body: ConsentFormIn, request: Request, current: CurrentUserDep, session: DbSession
-) -> ConsentForms:
-    """Change the draft, or start a new version after the newest published one."""
-    return await processing_kyc.save_draft(session, request, current, body)
-
-
-@router.post(
-    "/settings/consent-forms/draft/publish",
-    response_model=ConsentForms,
-    responses=ERRORS,
-    dependencies=[RequirePermission(CONSENT_MENU, "edit")],
-)
-async def publish_consent_draft(
-    request: Request, current: CurrentUserDep, session: DbSession
-) -> ConsentForms:
-    """Publish the draft; consent is recorded against it from now on and it can't change."""
-    return await processing_kyc.publish_draft(session, request, current)
-
-
-@router.get(
-    "/settings/consent-forms/{version}/pdf",
-    responses=ERRORS,
-    dependencies=[RequirePermission(CONSENT_MENU, "view")],
-)
-async def consent_form_pdf(version: int, current: CurrentUserDep, session: DbSession) -> Response:
-    """A blank printable copy of one version."""
-    pdf = await processing_kyc.form_pdf(session, current, version)
-    return file_response(f"Consent form v{version}.pdf", "application/pdf", pdf)
