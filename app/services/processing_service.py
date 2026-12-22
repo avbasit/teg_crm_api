@@ -164,10 +164,23 @@ def _involving(user_ids: set[uuid.UUID]) -> Any:
     )
 
 
+PARTNER_CLIENTS = "b2b.clients"
+
+
 async def _scoped(session: AsyncSession, current: CurrentUser, query: Select[Any]) -> Select[Any]:
+    """Files the caller may see: every Processing screen and file link goes through here.
+
+    The Processing files scope decides whose files (own; reporting line for Sales Managers;
+    all). Whoever may view Partner Clients (Partnerships Managers) also sees every file that
+    came from a partner (decided 22 Dec 2026).
+    """
     query = query.where(ProcessingFile.organization_id == current.organization_id)
     people = await visible_user_ids(session, current, MENU)
-    return query if people is None else query.where(_involving(people))
+    if people is None:
+        return query
+    if current.can(PARTNER_CLIENTS, "view"):
+        return query.where(or_(_involving(people), ProcessingFile.partner_id.is_not(None)))
+    return query.where(_involving(people))
 
 
 async def get_file(
