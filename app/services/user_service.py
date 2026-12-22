@@ -259,6 +259,7 @@ async def update_user(
             setattr(user, field, value)
 
     after = _snapshot(user)
+    email_changed = (before.get("email") or None) != (user.email or None)
     if after != before:
         add_audit_log(
             session,
@@ -276,6 +277,14 @@ async def update_user(
             request=request,
         )
         await _commit(session)
+        if email_changed:  # follow-ups on Google Calendar go to the new address
+            from app.services import calendar_sync  # noqa: PLC0415 - avoids an import cycle
+
+            if await calendar_sync.mark_user_tasks(session, user.organization_id, user.id):
+                await session.commit()
+                await calendar_sync.sync_user(session, user.organization_id, user.id)
+            else:
+                await session.commit()
         await session.refresh(user)
     return user
 

@@ -136,6 +136,42 @@ async def mark_open_tasks(session: AsyncSession, org_id: uuid.UUID, lead_id: uui
     await session.execute(query.values(**_flag_values()))
 
 
+async def mark_user_tasks(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    """Flag a person's open lead follow-ups (their email changed: new guest address).
+
+    Returns whether anything may need sending (the calendar is connected).
+    """
+    connected = await _config(session, org_id) is not None
+    query = update(Task).where(
+        Task.organization_id == org_id,
+        Task.assigned_to_user_id == user_id,
+        Task.lead_id.is_not(None),
+        Task.completed_at.is_(None),
+        Task.type.in_(FOLLOW_UP_TYPES),
+    )
+    if not connected:
+        query = query.where(Task.calendar_event_id.is_not(None))
+    await session.execute(query.values(**_flag_values()))
+    return connected
+
+
+async def sync_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Try a person's flagged follow-ups straight away (the job sends the rest)."""
+    lead_ids = list(
+        await session.scalars(
+            select(Task.lead_id)
+            .where(
+                Task.organization_id == org_id,
+                Task.assigned_to_user_id == user_id,
+                Task.calendar_sync_needed.is_(True),
+            )
+            .distinct()
+        )
+    )
+    if lead_ids:
+        await sync_now(session, org_id, lead_ids)
+
+
 async def mark_lead_events(session: AsyncSession, lead_ids: list[uuid.UUID]) -> None:
     """Flag the follow-ups of these leads that have an event (lead renamed or deleted)."""
     if not lead_ids:

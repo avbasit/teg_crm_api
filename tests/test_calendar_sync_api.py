@@ -151,6 +151,14 @@ async def test_follow_ups_reach_the_assignees_calendar(client, make_user, db_ses
         card = (await client.get("/api/v1/integrations/google-calendar")).json()
         assert str(other.id) in {u["id"] for u in card["users_without_email"]}
 
+        # Adding their email (Users page) sends their open follow-ups.
+        added = await client.patch(
+            f"/api/v1/users/{other.id}", json={"email": "agent.two.new@gmail.com"}
+        )
+        assert added.status_code == 200, added.text
+        assert event_of(fake, nobody["id"]).guest == "agent.two.new@gmail.com"
+        assert event_of(fake, meeting["id"]).guest == "agent.two.new@gmail.com"
+
         # Processing-file style tasks never go: only follow-up types are flagged.
         async with db_session_factory() as session:
             task = await session.get(Task, uuid.UUID(meeting["id"]))

@@ -270,6 +270,7 @@ async def update_profile(
     after = {f: getattr(user, f) for f in fields}
     if after == before:
         return
+    email_changed = (before["email"] or None) != (after["email"] or None)
     add_audit_log(
         session,
         organization_id=user.organization_id,
@@ -285,6 +286,12 @@ async def update_profile(
     except IntegrityError as exc:
         await session.rollback()
         raise AppError(409, "email_taken", "That email address is already in use.") from exc
+    if email_changed:  # follow-ups on Google Calendar go to the new address
+        from app.services import calendar_sync  # noqa: PLC0415 - avoids an import cycle
+
+        await calendar_sync.mark_user_tasks(session, user.organization_id, user.id)
+        await session.commit()
+        await calendar_sync.sync_user(session, user.organization_id, user.id)
 
 
 async def logout(session: AsyncSession, request: Request, current: CurrentUser) -> None:
