@@ -83,7 +83,7 @@ class Program(UuidPrimaryKeyMixin, TimestampMixin, Base):
     offered_to_partners: Mapped[bool] = mapped_column(Boolean, default=True)
     """Shown to B2B partners and on the Commission Rates page."""
     category: Mapped[str | None] = mapped_column(Text)
-    """Programme family (cbi, rbi, business_visa...); its code goes into file numbers."""
+    """Programme family (cbi, rbi, visit_visa...); its code goes into file numbers."""
     agent_of_record_required: Mapped[bool] = mapped_column(Boolean, default=False)
     min_passport_validity_months: Mapped[int | None] = mapped_column(SmallInteger)
     needs_company: Mapped[bool] = mapped_column(Boolean, default=False)

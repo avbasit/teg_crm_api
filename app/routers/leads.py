@@ -29,6 +29,8 @@ from app.schemas.leads import (
     BulkResult,
     BulkStatus,
     CampaignOption,
+    ClientDetails,
+    ClientDetailsOut,
     LabelsSet,
     LeadCreate,
     LeadDetail,
@@ -40,7 +42,7 @@ from app.schemas.leads import (
     TaskCreate,
     TaskOut,
 )
-from app.services import lead_service
+from app.services import client_details_service, lead_service
 
 router = APIRouter(prefix="/leads", tags=["leads"], responses={403: {"model": ErrorResponse}})
 ERRORS = {404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}}
@@ -241,6 +243,36 @@ async def delete_lead(
     await lead_service.get_lead(session, current, lead_id)
     await lead_service.delete_leads(session, request, current, [lead_id])
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{lead_id}/client-details",
+    response_model=ClientDetailsOut,
+    responses=ERRORS,
+    dependencies=[VIEW],
+)
+async def get_client_details(
+    lead_id: uuid.UUID, current: CurrentUserDep, session: DbSession
+) -> ClientDetailsOut:
+    """The client's postal address and, if under 18, the parent who signs contracts."""
+    return await client_details_service.get_details(session, current, lead_id)
+
+
+@router.put(
+    "/{lead_id}/client-details",
+    response_model=ClientDetailsOut,
+    responses=ERRORS,
+    dependencies=[EDIT],
+)
+async def put_client_details(
+    lead_id: uuid.UUID,
+    body: ClientDetails,
+    request: Request,
+    current: CurrentUserDep,
+    session: DbSession,
+) -> ClientDetailsOut:
+    """Replace the client's address and parent details (kept on their contact)."""
+    return await client_details_service.update_details(session, request, current, lead_id, body)
 
 
 @router.patch("/{lead_id}/status", response_model=LeadDetail, responses=ERRORS, dependencies=[EDIT])

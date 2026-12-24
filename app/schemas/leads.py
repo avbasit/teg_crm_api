@@ -376,3 +376,42 @@ class DashboardSummary(BaseModel):
     follow_ups: list[TaskOut]
     recent_activity: list[ActivityOut]
     recent_activity_leads: dict[str, str] = Field(description="lead id → lead name for the feed")
+
+
+GuardianRelationship = Literal["mother", "father", "legal_guardian"]
+
+
+class ClientDetails(BaseModel):
+    """`PUT /leads/{id}/client-details`: the person's address and, if under 18, their parent.
+
+    Kept on the client's contact, so every enquiry of the same person shares them.
+    Contracts print them; nothing here is required until a contract is issued.
+    """
+
+    address: str | None = Field(default=None, max_length=500)
+    address_country: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+    guardian_name: str | None = Field(default=None, max_length=150)
+    guardian_relationship: GuardianRelationship | None = None
+    guardian_email: str | None = Field(default=None, pattern=EMAIL_PATTERN, max_length=254)
+    guardian_phone: str | None = Field(default=None, max_length=40)
+    guardian_id_number: str | None = Field(
+        default=None, max_length=40, description="Parent's passport or ID number."
+    )
+
+    _clean = field_validator(
+        "address",
+        "address_country",
+        "guardian_name",
+        "guardian_email",
+        "guardian_phone",
+        "guardian_id_number",
+        mode="before",
+    )(_blank_to_none)
+
+
+class ClientDetailsOut(ClientDetails):
+    """The client's address and parent details."""
+
+    shared_with: int = Field(
+        default=0, description="How many other enquiries of this person share these details."
+    )

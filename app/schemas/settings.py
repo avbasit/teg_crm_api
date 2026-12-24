@@ -135,7 +135,7 @@ class LabelIn(BaseModel):
 
 ProgramCategory = Literal[
     "cbi", "rbi", "business_visa", "talent_visa", "skilled", "dnv", "residency",
-    "student", "company", "other",
+    "student", "visit_visa", "company", "other",
 ]  # fmt: skip
 Currency = Literal["AED", "USD", "GBP", "EUR", "PKR", "CAD"]
 

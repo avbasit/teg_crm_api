@@ -119,6 +119,7 @@ CATEGORY_CODES = {
     "dnv": "DNV",
     "residency": "RES",
     "student": "STU",
+    "visit_visa": "VIS",
     "company": "COM",
     "other": "OTH",
 }

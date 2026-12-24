@@ -18,12 +18,14 @@ from sqlalchemy import (
     Integer,
     Numeric,
     SmallInteger,
+    String,
     Text,
     func,
 )
 from sqlalchemy.dialects.postgresql import CITEXT, ENUM, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.pii import EncryptedText
 from app.models.base import Base, TimestampMixin, UuidPrimaryKeyMixin
 from app.models.configuration import Label, LeadStatus, Market, Program
 from app.models.identity import User
@@ -119,6 +121,16 @@ class Contact(UuidPrimaryKeyMixin, TimestampMixin, Base):
     phone_e164: Mapped[str | None] = mapped_column(Text)
     email: Mapped[str | None] = mapped_column(CITEXT)
     city: Mapped[str | None] = mapped_column(Text)
+    address: Mapped[str | None] = mapped_column(Text)
+    """Postal address as printed on contracts; only needed when a contract is issued."""
+    address_country: Mapped[str | None] = mapped_column(String(2))
+    guardian_name: Mapped[str | None] = mapped_column(Text)
+    """The parent who signs contracts when the client is under 18."""
+    guardian_relationship: Mapped[str | None] = mapped_column(Text)
+    guardian_email: Mapped[str | None] = mapped_column(CITEXT)
+    guardian_phone: Mapped[str | None] = mapped_column(Text)
+    guardian_id_number: Mapped[str | None] = mapped_column(EncryptedText)
+    """Encrypted at rest."""
 
 
 class LeadLabel(Base):
