@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     partner_session_max_days: int = 7
     partner_verify_hours: int = 48
     partner_reset_minutes: int = 60
+    partner_link_secret: str | None = None
+    """Signs the Partner Portal's 60-second "Open calculators" link. The calculators app holds
+    the same value; without it the button answers 503."""
+    calculators_url: str = "https://calculators.tegconsultancy.com"
+    """Where "Open calculators" goes (no trailing slash)."""
 
     @property
     def meta_configured(self) -> bool:

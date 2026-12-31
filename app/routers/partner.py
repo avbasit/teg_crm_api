@@ -25,6 +25,7 @@ from app.schemas.partners import (
     ApplicationOut,
     ApplicationUpdate,
     BankDetailsIn,
+    CalculatorLinkOut,
     ClientRegister,
     CommissionRow,
     DocumentOut,
@@ -57,6 +58,7 @@ from app.services import (
     b2b_service,
     partner_auth_service,
     partner_bank_service,
+    partner_calculator_service,
     partner_client_service,
     partner_marketing_service,
     partner_service,
@@ -283,6 +285,23 @@ async def reset_password(body: ResetIn, request: Request, session: DbSession) ->
 async def me(partner: PartnerDep) -> PartnerMe:
     """Who is signed in to the Partner Portal."""
     return _me(partner)
+
+
+@router.post(
+    "/calculator-link",
+    response_model=CalculatorLinkOut,
+    responses=ERRORS,
+    summary="Open the partner calculators",
+)
+async def calculator_link(
+    request: Request, partner: PartnerDep, session: DbSession
+) -> CalculatorLinkOut:
+    """A 60-second signed link into the calculators, tied to this Portal session.
+
+    Only for an active partner with an active engagement (the calculators check again).
+    """
+    url = await partner_calculator_service.calculator_link(session, request, partner)
+    return CalculatorLinkOut(url=url)
 
 
 # --- Application -------------------------------------------------------------------------------

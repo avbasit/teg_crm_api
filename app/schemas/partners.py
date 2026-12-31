@@ -53,6 +53,12 @@ class ResetIn(BaseModel):
     password: str = Field(min_length=1, max_length=200)
 
 
+class CalculatorLinkOut(BaseModel):
+    """A 60-second link into the partner calculators (the token is in the URL fragment)."""
+
+    url: str
+
+
 class PartnerMe(BaseModel):
     """The signed-in partner."""
 
