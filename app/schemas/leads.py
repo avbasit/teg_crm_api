@@ -61,7 +61,7 @@ class ProgramRef(ApiModel):
 
 
 class LeadListItem(BaseModel):
-    """One row of the lead table (all 22 Jaldi columns are derivable from this)."""
+    """One row of the lead table."""
 
     id: uuid.UUID
     first_name: str
